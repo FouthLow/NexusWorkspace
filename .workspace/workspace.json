@@ -1,0 +1,64 @@
+{
+  "version": 2,
+  "nodes": [
+    {
+      "id": "95329fa5fd",
+      "kind": "note",
+      "title": "Welcome to Nexus",
+      "body": "Your workspace is ready.\n\nCreate notes, code snippets, and image references.\n\nEverything is saved locally.",
+      "x": -544.0,
+      "y": -205.0,
+      "image_path": null
+    },
+    {
+      "id": "eb77e8ef23",
+      "kind": "code",
+      "title": "Scratchpad",
+      "body": "# A small place for code ideas\n\nprint('Hello, Nexus!')",
+      "x": -125.47826086956522,
+      "y": -398.0869565217391,
+      "image_path": null
+    },
+    {
+      "id": "babe92cab7",
+      "kind": "image",
+      "title": "Referensikarakter",
+      "body": "",
+      "x": -84.89074999999997,
+      "y": -176.027227,
+      "image_path": "E:\\Pyhon Workshop\\NexusWorkspace\\.workspace\\assets\\984388f4_1256287.jpg"
+    },
+    {
+      "id": "1623b2babb",
+      "kind": "code",
+      "title": "Code Snippet",
+      "body": "# Write your code here...",
+      "x": 269.8261249999999,
+      "y": -288.37362499999995,
+      "image_path": null
+    },
+    {
+      "id": "411b7cb44e",
+      "kind": "image",
+      "title": "Image Reference",
+      "body": "",
+      "x": -193.23588657142864,
+      "y": 47.11157400000002,
+      "image_path": "E:\\Pyhon Workshop\\NexusWorkspace\\.workspace\\assets\\cb33b2cc_1325391.png"
+    }
+  ],
+  "connections": [
+    {
+      "source": "95329fa5fd",
+      "target": "eb77e8ef23"
+    },
+    {
+      "source": "babe92cab7",
+      "target": "95329fa5fd"
+    },
+    {
+      "source": "95329fa5fd",
+      "target": "411b7cb44e"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+.venv/\n__pycache__/\n*.py[cod]\n.pytest_cache/\n.idea/\n.vscode/\n.DS_Store\ndata/\nbuild/\ndist/\n
