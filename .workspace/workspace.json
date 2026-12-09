@@ -2,63 +2,63 @@
   "version": 2,
   "nodes": [
     {
-      "id": "95329fa5fd",
+      "id": "0f8a7bde11",
       "kind": "note",
       "title": "Welcome to Nexus",
-      "body": "Your workspace is ready.\n\nCreate notes, code snippets, and image references.\n\nEverything is saved locally.",
-      "x": -544.0,
-      "y": -205.0,
+      "body": "Your workspace is ready.\n\nCreate notes, code snippets, and image references.\n\nEverything is saved locally.\n",
+      "x": -674.4512972799998,
+      "y": -163.25417728000002,
       "image_path": null
     },
     {
-      "id": "eb77e8ef23",
+      "id": "336cbf9eb6",
       "kind": "code",
       "title": "Scratchpad",
       "body": "# A small place for code ideas\n\nprint('Hello, Nexus!')",
-      "x": -125.47826086956522,
-      "y": -398.0869565217391,
+      "x": -211.14600704000014,
+      "y": 17.188446719999973,
       "image_path": null
     },
     {
-      "id": "babe92cab7",
-      "kind": "image",
-      "title": "Referensikarakter",
-      "body": "",
-      "x": -84.89074999999997,
-      "y": -176.027227,
-      "image_path": "E:\\Pyhon Workshop\\NexusWorkspace\\.workspace\\assets\\984388f4_1256287.jpg"
-    },
-    {
-      "id": "1623b2babb",
-      "kind": "code",
-      "title": "Code Snippet",
-      "body": "# Write your code here...",
-      "x": 269.8261249999999,
-      "y": -288.37362499999995,
+      "id": "6c2f63c95a",
+      "kind": "note",
+      "title": "New Note",
+      "body": "Type your thoughts here...",
+      "x": -194.17177856000006,
+      "y": -356.5818905600001,
       "image_path": null
     },
     {
-      "id": "411b7cb44e",
+      "id": "6dff2a7fdb",
       "kind": "image",
-      "title": "Image Reference",
+      "title": "Refensi 1",
       "body": "",
-      "x": -193.23588657142864,
-      "y": 47.11157400000002,
-      "image_path": "E:\\Pyhon Workshop\\NexusWorkspace\\.workspace\\assets\\cb33b2cc_1325391.png"
+      "x": 220.39665418240008,
+      "y": -306.40974602240004,
+      "image_path": "assets/c6803bb2_1256287.jpg"
+    },
+    {
+      "id": "608cc7bd8d",
+      "kind": "image",
+      "title": "Referensi 2",
+      "body": "",
+      "x": 142.04468077492243,
+      "y": 11.393487754840862,
+      "image_path": "assets/4a22df3e_wallhaven-gwvpxe.jpg"
     }
   ],
   "connections": [
     {
-      "source": "95329fa5fd",
-      "target": "eb77e8ef23"
+      "source": "0f8a7bde11",
+      "target": "336cbf9eb6"
     },
     {
-      "source": "babe92cab7",
-      "target": "95329fa5fd"
+      "source": "0f8a7bde11",
+      "target": "6c2f63c95a"
     },
     {
-      "source": "95329fa5fd",
-      "target": "411b7cb44e"
+      "source": "6dff2a7fdb",
+      "target": "608cc7bd8d"
     }
   ]
 }

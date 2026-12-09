@@ -1,10 +1,9 @@
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter
 from PySide6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
-    QGraphicsTextItem
+    QGraphicsTextItem,
 )
 
 
@@ -21,34 +20,29 @@ class CanvasView(QGraphicsView):
         self.setRenderHint(QPainter.Antialiasing, False)
         self.setRenderHint(QPainter.TextAntialiasing, False)
 
-        self.setViewportUpdateMode(
-            QGraphicsView.MinimalViewportUpdate
-        )
-
         self.setOptimizationFlag(
             QGraphicsView.DontSavePainterState,
-            True
+            False,
         )
 
         self.setOptimizationFlag(
             QGraphicsView.DontAdjustForAntialiasing,
-            True
-        )
-
-        self.setTransformationAnchor(
-            QGraphicsView.AnchorUnderMouse
-        )
-
-        self.setResizeAnchor(
-            QGraphicsView.AnchorUnderMouse
+            False,
         )
 
         self.setViewportUpdateMode(
-            QGraphicsView.BoundingRectViewportUpdate
+            QGraphicsView.FullViewportUpdate
+        )
+
+        self.setTransformationAnchor(
+            QGraphicsView.AnchorUnderMouse,
+        )
+        self.setResizeAnchor(
+            QGraphicsView.AnchorUnderMouse,
         )
 
         self.setBackgroundBrush(
-            QBrush(QColor("#17191f"))
+            QBrush(QColor("#17191f")),
         )
 
         self._panning = False
@@ -57,20 +51,45 @@ class CanvasView(QGraphicsView):
         self.connect_mode = False
 
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setDragMode(QGraphicsView.RubberBandDrag)
+
+    def center_on_items(self):
+        if self.scene() is None:
+            return
+        items_rect = self.scene().itemsBoundingRect()
+        if not items_rect.isNull() and items_rect.isValid():
+            self.centerOn(items_rect.center())
 
     def is_editing_text(self):
+        if self.scene() is None:
+            return False
+
         focus_item = self.scene().focusItem()
 
         while focus_item is not None:
             if isinstance(focus_item, QGraphicsTextItem):
-                return bool(
+                has_editor_flag = bool(
                     focus_item.textInteractionFlags()
                     & Qt.TextEditorInteraction
                 )
+                if has_editor_flag and focus_item.hasFocus():
+                    return True
 
             focus_item = focus_item.parentItem()
 
         return False
+
+    def reset_pan_state(self):
+        self._space_down = False
+        self._panning = False
+        self._last_mouse = None
+        if not self.connect_mode:
+            self.setDragMode(QGraphicsView.RubberBandDrag)
+        self.viewport().unsetCursor()
+
+    def focusOutEvent(self, event):
+        self.reset_pan_state()
+        super().focusOutEvent(event)
 
     def wheelEvent(self, event):
         current = self.transform().m11()
@@ -92,21 +111,25 @@ class CanvasView(QGraphicsView):
         event.accept()
 
     def keyPressEvent(self, event):
-        # Space must remain a normal character while editing.
         if event.key() == Qt.Key_Space:
             if self.is_editing_text():
+                self.reset_pan_state()
                 super().keyPressEvent(event)
                 return
 
-            self._space_down = True
-            self.setDragMode(QGraphicsView.NoDrag)
-            self.viewport().setCursor(Qt.OpenHandCursor)
+            if not event.isAutoRepeat():
+                self._space_down = True
+                self.setDragMode(QGraphicsView.NoDrag)
+                self.viewport().setCursor(Qt.OpenHandCursor)
+
             event.accept()
             return
 
         if event.key() == Qt.Key_Delete:
             if not self.is_editing_text():
-                if self.parent() is not None:
+                if self.parent() is not None and hasattr(
+                    self.parent(), "delete_selected"
+                ):
                     self.parent().delete_selected()
 
                 event.accept()
@@ -117,17 +140,15 @@ class CanvasView(QGraphicsView):
     def keyReleaseEvent(self, event):
         if event.key() == Qt.Key_Space:
             if self.is_editing_text():
+                self.reset_pan_state()
                 super().keyReleaseEvent(event)
                 return
 
-            self._space_down = False
-            self._panning = False
+            if event.isAutoRepeat():
+                event.accept()
+                return
 
-            self.setDragMode(
-                QGraphicsView.RubberBandDrag
-            )
-
-            self.viewport().unsetCursor()
+            self.reset_pan_state()
             event.accept()
             return
 
@@ -139,7 +160,7 @@ class CanvasView(QGraphicsView):
             and event.button() == Qt.LeftButton
         ):
             item = self.itemAt(
-                event.position().toPoint()
+                event.position().toPoint(),
             )
 
             while (
@@ -157,6 +178,7 @@ class CanvasView(QGraphicsView):
             or (
                 self._space_down
                 and event.button() == Qt.LeftButton
+                and not self.is_editing_text()
             )
         ):
             self._panning = True
@@ -176,11 +198,11 @@ class CanvasView(QGraphicsView):
             self._last_mouse = pos
 
             self.horizontalScrollBar().setValue(
-                self.horizontalScrollBar().value() - delta.x()
+                self.horizontalScrollBar().value() - delta.x(),
             )
 
             self.verticalScrollBar().setValue(
-                self.verticalScrollBar().value() - delta.y()
+                self.verticalScrollBar().value() - delta.y(),
             )
 
             event.accept()
@@ -191,11 +213,12 @@ class CanvasView(QGraphicsView):
     def mouseReleaseEvent(self, event):
         if self._panning:
             self._panning = False
+            self._last_mouse = None
 
             self.viewport().setCursor(
                 Qt.OpenHandCursor
                 if self._space_down
-                else Qt.ArrowCursor
+                else Qt.ArrowCursor,
             )
 
             event.accept()

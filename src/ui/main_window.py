@@ -1,4 +1,3 @@
-
 import json
 import shutil
 import uuid
@@ -60,6 +59,36 @@ class MainWindow(QMainWindow):
         self.view.connect_click.connect(
             self._connect_click
         )
+
+    # ----------------------------------
+    # PATH HELPERS
+    # ----------------------------------
+
+    def _to_workspace_path_str(self, raw_path):
+        if not raw_path:
+            return None
+
+        path = Path(raw_path)
+        try:
+            rel = path.resolve().relative_to(WORKSPACE_DIR.resolve())
+            return rel.as_posix()
+        except (ValueError, OSError):
+            return str(path)
+
+    def _resolve_workspace_path(self, stored_path):
+        if not stored_path:
+            return None
+
+        path = Path(stored_path)
+        if not path.is_absolute():
+            candidate = WORKSPACE_DIR / path
+            if candidate.exists():
+                return str(candidate.resolve())
+
+        if path.exists():
+            return str(path.resolve())
+
+        return None
 
     # ----------------------------------
     # UI
@@ -244,10 +273,6 @@ class MainWindow(QMainWindow):
             self._schedule_save
         )
 
-        node.body_item.document().contentsChanged.connect(
-            self._schedule_save
-        )
-
         self._schedule_save()
 
         return node
@@ -297,7 +322,7 @@ class MainWindow(QMainWindow):
         self._new_node(
             "image",
             title=source.stem,
-            image_path=str(destination)
+            image_path=str(destination.resolve())
         )
 
     # ----------------------------------
@@ -468,18 +493,21 @@ class MainWindow(QMainWindow):
             exist_ok=True
         )
 
+        nodes_data = []
+        for node in self.nodes.values():
+            payload = node.to_dict()
+            payload["image_path"] = self._to_workspace_path_str(
+                payload.get("image_path")
+            )
+            nodes_data.append(payload)
+
         data = {
             "version": 2,
-
-            "nodes": [
-                node.to_dict()
-                for node in self.nodes.values()
-            ],
-
+            "nodes": nodes_data,
             "connections": [
                 edge.to_dict()
                 for edge in self.connections
-            ]
+            ],
         }
 
         temporary_file = SAVE_FILE.with_suffix(".tmp")
@@ -511,10 +539,9 @@ class MainWindow(QMainWindow):
     # LOAD WORKSPACE
     # ----------------------------------
 
+
     def _load_workspace(self):
-
-        if not SAVE_FILE.exists():
-
+        def create_default_workspace():
             first = self._new_node(
                 "note",
                 "Welcome to Nexus",
@@ -533,25 +560,35 @@ class MainWindow(QMainWindow):
             first.setPos(-340, -100)
             second.setPos(40, 40)
 
+        if not SAVE_FILE.exists():
+            create_default_workspace()
             return
 
         try:
-
             data = json.loads(
-                SAVE_FILE.read_text(
-                    encoding="utf-8"
-                )
+                SAVE_FILE.read_text(encoding="utf-8")
             )
 
-            for item in data.get("nodes", []):
+            if not isinstance(data, dict):
+                raise ValueError("Invalid workspace format.")
 
-                image_path = item.get("image_path")
+            saved_nodes = data.get("nodes", [])
 
-                if (
-                    image_path
-                    and not Path(image_path).exists()
-                ):
-                    image_path = None
+            if not isinstance(saved_nodes, list):
+                raise ValueError("Invalid nodes data.")
+
+            if not saved_nodes:
+                create_default_workspace()
+                self.save_workspace()
+                return
+
+            for item in saved_nodes:
+                if not isinstance(item, dict):
+                    continue
+
+                image_path = self._resolve_workspace_path(
+                    item.get("image_path")
+                )
 
                 self._new_node(
                     kind=item.get("kind", "note"),
@@ -566,34 +603,25 @@ class MainWindow(QMainWindow):
                 )
 
             for item in data.get("connections", []):
+                if not isinstance(item, dict):
+                    continue
 
-                source = self.nodes.get(
-                    item.get("source")
-                )
-
-                target = self.nodes.get(
-                    item.get("target")
-                )
+                source = self.nodes.get(item.get("source"))
+                target = self.nodes.get(item.get("target"))
 
                 if source and target:
-
-                    edge = ConnectionItem(
-                        source,
-                        target
-                    )
-
+                    edge = ConnectionItem(source, target)
                     self.view.scene().addItem(edge)
-
                     self.connections.append(edge)
 
-        except Exception as error:
-
+        except (OSError, json.JSONDecodeError, ValueError) as error:
             QMessageBox.warning(
                 self,
                 "Workspace Load Error",
                 "Could not load the previous workspace.\n\n"
                 f"{error}"
             )
+
 
     # ----------------------------------
     # CLOSE
