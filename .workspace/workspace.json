@@ -24,27 +24,9 @@
       "kind": "note",
       "title": "New Note",
       "body": "Type your thoughts here...",
-      "x": -194.17177856000006,
-      "y": -356.5818905600001,
+      "x": -271.4428185600001,
+      "y": -353.77203456000007,
       "image_path": null
-    },
-    {
-      "id": "6dff2a7fdb",
-      "kind": "image",
-      "title": "Refensi 1",
-      "body": "",
-      "x": 220.39665418240008,
-      "y": -306.40974602240004,
-      "image_path": "assets/c6803bb2_1256287.jpg"
-    },
-    {
-      "id": "608cc7bd8d",
-      "kind": "image",
-      "title": "Referensi 2",
-      "body": "",
-      "x": 142.04468077492243,
-      "y": 11.393487754840862,
-      "image_path": "assets/4a22df3e_wallhaven-gwvpxe.jpg"
     }
   ],
   "connections": [
@@ -55,10 +37,6 @@
     {
       "source": "0f8a7bde11",
       "target": "6c2f63c95a"
-    },
-    {
-      "source": "6dff2a7fdb",
-      "target": "608cc7bd8d"
     }
   ]
 }

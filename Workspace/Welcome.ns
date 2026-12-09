@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "nodes": [
+    {
+      "id": "0f8a7bde11",
+      "kind": "note",
+      "title": "Welcome to Nexus",
+      "body": "Your workspace is ready.\n\nCreate notes, code snippets, and image references.\n\nEverything is saved locally.\n",
+      "x": -674.4512972799998,
+      "y": -163.25417728000002,
+      "image_path": null
+    },
+    {
+      "id": "336cbf9eb6",
+      "kind": "code",
+      "title": "Scratchpad",
+      "body": "# A small place for code ideas\n\nprint('Hello, Nexus!')",
+      "x": -211.14600704000014,
+      "y": 17.188446719999973,
+      "image_path": null
+    },
+    {
+      "id": "6c2f63c95a",
+      "kind": "note",
+      "title": "New Note",
+      "body": "Type your thoughts here...",
+      "x": -271.4428185600001,
+      "y": -353.77203456000007,
+      "image_path": null
+    }
+  ],
+  "connections": [
+    {
+      "source": "0f8a7bde11",
+      "target": "336cbf9eb6"
+    },
+    {
+      "source": "0f8a7bde11",
+      "target": "6c2f63c95a"
+    }
+  ]
+}
