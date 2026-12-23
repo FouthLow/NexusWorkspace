@@ -3,6 +3,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QPainter,
     QPainterPath,
     QPen,
     QPixmap,
@@ -36,8 +37,6 @@ class NodeItem(QGraphicsItem):
         self.edges = []
 
         self._source_pixmap = None
-        self._scaled_pixmap = None
-        self._scaled_size = (0, 0)
         self._updating_geometry = False
 
         defaults = {
@@ -105,8 +104,6 @@ class NodeItem(QGraphicsItem):
 
     def set_image_path(self, image_path, update_geom=True):
         self.image_path = image_path
-        self._scaled_pixmap = None
-        self._scaled_size = (0, 0)
 
         if image_path:
             pm = QPixmap(image_path)
@@ -116,24 +113,6 @@ class NodeItem(QGraphicsItem):
 
         if update_geom:
             self.update_geometry()
-
-    def _get_scaled_pixmap(self, target_w, target_h):
-        if self._source_pixmap is None or self._source_pixmap.isNull():
-            return None
-
-        w = max(1, int(target_w))
-        h = max(1, int(target_h))
-
-        if self._scaled_pixmap is None or self._scaled_size != (w, h):
-            self._scaled_pixmap = self._source_pixmap.scaled(
-                w,
-                h,
-                Qt.KeepAspectRatio,
-                Qt.SmoothTransformation,
-            )
-            self._scaled_size = (w, h)
-
-        return self._scaled_pixmap
 
     def boundingRect(self):
         # Margin 8px agar outline seleksi tetap di dalam area gambar Qt
@@ -184,9 +163,6 @@ class NodeItem(QGraphicsItem):
                 desired_h = self.body_y + content_h + 12
 
             self.node_height = max(MIN_NODE_H, min(MAX_NODE_H, desired_h))
-
-            self._scaled_pixmap = None
-            self._scaled_size = (0, 0)
 
             self.update()
             for edge in self.edges:
@@ -240,29 +216,48 @@ class NodeItem(QGraphicsItem):
         badge_rect = QRectF(self.node_width - 54, 11, 42, 16)
         painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, badge_text)
 
-        # Image preview
+        # Image preview — gambar langsung dari source pixmap agar tajam saat zoom / HiDPI
         if self.kind == "image" and self._source_pixmap is not None:
-            target = QRectF(
-                HEADER_PAD_X,
-                self.body_y,
-                self.node_width - (HEADER_PAD_X * 2),
-                max(20, self.node_height - self.body_y - 14),
-            )
-            scaled = self._get_scaled_pixmap(target.width(), target.height())
-            if scaled is not None and not scaled.isNull():
-                x = target.x() + (target.width() - scaled.width()) / 2
-                y = target.y() + (target.height() - scaled.height()) / 2
-                painter.drawPixmap(QPointF(x, y), scaled)
+            pm = self._source_pixmap
+            if not pm.isNull():
+                target = QRectF(
+                    HEADER_PAD_X,
+                    self.body_y,
+                    self.node_width - (HEADER_PAD_X * 2),
+                    max(20, self.node_height - self.body_y - 14),
+                )
+                src_w, src_h = pm.width(), pm.height()
+                scale = min(
+                    target.width() / max(1, src_w),
+                    target.height() / max(1, src_h),
+                )
+                draw_w = src_w * scale
+                draw_h = src_h * scale
+                draw_x = target.x() + (target.width() - draw_w) / 2
+                draw_y = target.y() + (target.height() - draw_h) / 2
+                draw_rect = QRectF(draw_x, draw_y, draw_w, draw_h)
+
+                painter.save()
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                img_clip = QPainterPath()
+                img_clip.addRoundedRect(draw_rect, 6, 6)
+                painter.setClipPath(img_clip)
+                painter.drawPixmap(draw_rect, pm, QRectF(0, 0, src_w, src_h))
+                painter.restore()
 
         # Outer border
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(border_color, border_width))
         painter.drawRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
 
-        # Soft outer selection ring (aman di dalam boundingRect -8..+8)
+        # Soft outer selection ring
         if self.isSelected():
             painter.setPen(QPen(QColor(220, 220, 230, 60), 3.0))
-            painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), CARD_RADIUS + 3, CARD_RADIUS + 3)
+            painter.drawRoundedRect(
+                rect.adjusted(-3, -3, 3, 3),
+                CARD_RADIUS + 3,
+                CARD_RADIUS + 3,
+            )
 
     def itemChange(self, change, value):
         result = super().itemChange(change, value)

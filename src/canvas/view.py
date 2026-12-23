@@ -1,5 +1,7 @@
 import math
 
+from pathlib import Path
+from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
 
 class CanvasView(QGraphicsView):
     connect_click = Signal(object)
+    files_dropped = Signal(list, object)  # (list[Path], QPointF scene_pos)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -37,6 +40,43 @@ class CanvasView(QGraphicsView):
 
         self.setFocusPolicy(Qt.StrongFocus)
         self.setDragMode(QGraphicsView.RubberBandDrag)
+        self.setAcceptDrops(True)
+
+
+    # ==================================================
+    # DRAG & DROP FILE DARI FOLDER / EXPLORER KE CANVAS
+    # ==================================================
+
+    def _extract_local_files(self, mime_data):
+        if not mime_data.hasUrls():
+            return []
+        return [
+            Path(url.toLocalFile())
+            for url in mime_data.urls()
+            if url.isLocalFile() and Path(url.toLocalFile()).is_file()
+        ]
+
+    def dragEnterEvent(self, event):
+        if self._extract_local_files(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if self._extract_local_files(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        files = self._extract_local_files(event.mimeData())
+        if files:
+            scene_pos = self.mapToScene(event.position().toPoint())
+            self.files_dropped.emit(files, QPointF(scene_pos))
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
 
     def drawBackground(self, painter, rect):
         super().drawBackground(painter, rect)

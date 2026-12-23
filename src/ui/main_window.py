@@ -40,6 +40,15 @@ DEFAULT_CANVAS_NAME = f"Untitled Canvas{DOCUMENT_EXTENSION}"
 DEFAULT_FOLDER_NAME = "New Folder"
 DEFAULT_FILE_NAME = "New File.txt"
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+CODE_EXTENSIONS = {
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css",
+    ".php", ".rs", ".cpp", ".c", ".h", ".cs", ".gd", ".json",
+    ".xml", ".yaml", ".yml", ".sql", ".sh", ".bat", ".toml",
+}
+NOTE_EXTENSIONS = {".txt", ".md"}
+
+
 
 class ExplorerTreeView(QTreeView):
     """Tree view with filesystem-aware, conflict-checked drag and drop."""
@@ -107,6 +116,8 @@ class MainWindow(QMainWindow):
 
         self.view.scene().selectionChanged.connect(self._selection_changed)
         self.view.connect_click.connect(self._connect_click)
+        self.view.files_dropped.connect(self._handle_canvas_drop)
+
 
         self._restore_last_project()
 
@@ -1507,7 +1518,7 @@ class MainWindow(QMainWindow):
             self.nodes.pop(node.node_id, None)
 
         self._schedule_save()
-        
+
     # ==================================================
     # SELECTION & AUTOSAVE
     # ==================================================
@@ -1529,6 +1540,84 @@ class MainWindow(QMainWindow):
             and self.document_path is not None
         ):
             self.autosave.start()
+
+    def _handle_canvas_drop(self, file_paths, scene_pos):
+        if self.document_path is None or self.project_root is None:
+            QMessageBox.information(
+                self,
+                "No Canvas",
+                "Open a project and canvas first before dropping files.",
+            )
+            return
+
+        asset_dir = self.project_root / PROJECT_METADATA_DIR / PROJECT_ASSET_DIR
+        created = 0
+
+        for idx, path in enumerate(file_paths):
+            source = Path(path).resolve()
+            if not source.is_file():
+                continue
+
+            ext = source.suffix.lower()
+            drop_x = scene_pos.x() + (idx * 28)
+            drop_y = scene_pos.y() + (idx * 28)
+
+            if ext in IMAGE_EXTENSIONS:
+                try:
+                    # Jika file sudah di dalam folder project, pakai langsung.
+                    # Jika dari luar project, salin ke .nexus/assets supaya aman.
+                    if self._is_within_project(source):
+                        image_path = str(source)
+                    else:
+                        asset_dir.mkdir(parents=True, exist_ok=True)
+                        destination = asset_dir / f"{uuid.uuid4().hex[:8]}_{source.name}"
+                        shutil.copy2(source, destination)
+                        image_path = str(destination.resolve())
+                except OSError as error:
+                    QMessageBox.warning(self, "Import Failed", str(error))
+                    continue
+
+                self._new_node(
+                    "image",
+                    title=source.stem,
+                    image_path=image_path,
+                    pos=(drop_x, drop_y),
+                )
+                created += 1
+
+            elif ext in CODE_EXTENSIONS:
+                try:
+                    content = source.read_text(encoding="utf-8", errors="replace")
+                except OSError as error:
+                    QMessageBox.warning(self, "Read Failed", str(error))
+                    continue
+
+                self._new_node(
+                    "code",
+                    title=source.name,
+                    body=content,
+                    pos=(drop_x, drop_y),
+                )
+                created += 1
+
+            elif ext in NOTE_EXTENSIONS:
+                try:
+                    content = source.read_text(encoding="utf-8", errors="replace")
+                except OSError as error:
+                    QMessageBox.warning(self, "Read Failed", str(error))
+                    continue
+
+                self._new_node(
+                    "note",
+                    title=source.stem,
+                    body=content,
+                    pos=(drop_x, drop_y),
+                )
+                created += 1
+
+        if created:
+            self.status_label.setText(f"Dropped {created} item(s) onto canvas")
+
 
     # ==================================================
     # CLOSE
