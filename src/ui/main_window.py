@@ -384,7 +384,7 @@ class MainWindow(QMainWindow):
         self.view.scene().clear()
         self.nodes.clear()
         self.connections.clear()
-        self.pending_connection = None
+        self._exit_connect_mode()
         self._selection_changed()
 
     def _resolve_image_path(self, stored_path):
@@ -1150,75 +1150,69 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         # TOP BAR
-
         top = QWidget()
         top.setObjectName("topbar")
-        top.setStyleSheet("""
-            #topbar {
-                background: #20232b;
-                border-bottom: 1px solid #343945;
-            }
-        """)
-
         bar = QHBoxLayout(top)
         bar.setContentsMargins(14, 8, 14, 8)
+        bar.setSpacing(6)
 
         brand = QLabel("NEXUS")
-        brand.setStyleSheet("""
-            font-size: 17px;
-            font-weight: 800;
-            letter-spacing: 2px;
-            color: #aab3ff;
-        """)
+        brand.setObjectName("brandLabel")
         bar.addWidget(brand)
 
         self.project_name_label = QLabel("No Project")
-        self.project_name_label.setStyleSheet("""
-            color: #858c9c;
-            font-size: 11px;
-        """)
+        self.project_name_label.setObjectName("projectBadge")
         bar.addWidget(self.project_name_label)
         bar.addStretch()
 
-        buttons = [
+        project_buttons = [
             ("New Project", self.create_project),
             ("Open Project", self.choose_project),
-            ("＋ Note", self.add_note),
-            ("</> Code", self.add_code),
-            ("▧ Image", self.add_image),
-            ("↗ Connect", self.toggle_connect),
-            ("Delete", self.delete_selected),
         ]
-
-        for label, callback in buttons:
+        for label, callback in project_buttons:
             button = QPushButton(label)
             button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(callback)
-            button.setStyleSheet("""
-                QPushButton {
-                    background: #303541;
-                    border: 1px solid #414858;
-                    border-radius: 7px;
-                    padding: 7px 10px;
-                    color: #e8eaf0;
-                }
-
-                QPushButton:hover {
-                    background: #3a4150;
-                }
-            """)
             bar.addWidget(button)
+
+        sep = QWidget()
+        sep.setObjectName("topbarSeparator")
+        sep.setFixedWidth(1)
+        bar.addWidget(sep)
+
+        node_buttons = [
+            ("＋ Note", self.add_note),
+            ("</> Code", self.add_code),
+            ("▧ Image", self.add_image),
+        ]
+        for label, callback in node_buttons:
+            button = QPushButton(label)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(callback)
+            bar.addWidget(button)
+
+        self.connect_button = QPushButton("↗ Connect")
+        self.connect_button.setCheckable(True)
+        self.connect_button.setCursor(Qt.PointingHandCursor)
+        self.connect_button.setToolTip("Toggle connect mode (Esc to cancel)")
+        self.connect_button.clicked.connect(self.toggle_connect)
+        bar.addWidget(self.connect_button)
+
+        delete_btn = QPushButton("Delete")
+        delete_btn.setObjectName("dangerButton")
+        delete_btn.setCursor(Qt.PointingHandCursor)
+        delete_btn.clicked.connect(self.delete_selected)
+        bar.addWidget(delete_btn)
 
         root.addWidget(top)
 
         # SPLITTER
-
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setHandleWidth(1)
 
         # EXPLORER
-
         sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
         sidebar.setMinimumWidth(190)
         sidebar.setMaximumWidth(420)
 
@@ -1227,21 +1221,13 @@ class MainWindow(QMainWindow):
         sidebar_layout.setSpacing(0)
 
         header = QWidget()
-        header.setStyleSheet("""
-            background: #20232b;
-            border-bottom: 1px solid #343945;
-        """)
-
+        header.setObjectName("sidebarHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(12, 9, 8, 9)
+        header_layout.setContentsMargins(12, 8, 8, 8)
+        header_layout.setSpacing(2)
 
         explorer_title = QLabel("EXPLORER")
-        explorer_title.setStyleSheet("""
-            color: #aeb5c5;
-            font-size: 11px;
-            font-weight: bold;
-            letter-spacing: 1px;
-        """)
+        explorer_title.setObjectName("sidebarTitle")
         header_layout.addWidget(explorer_title)
         header_layout.addStretch()
 
@@ -1277,6 +1263,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(header)
 
         self.explorer = ExplorerTreeView()
+        self.explorer.setObjectName("explorerTree")
         self.explorer.drop_handler = self._drop_paths
         self.explorer.setModel(self.explorer_model)
 
@@ -1294,31 +1281,6 @@ class MainWindow(QMainWindow):
         self.explorer.customContextMenuRequested.connect(self._explorer_context_menu)
         self.explorer.doubleClicked.connect(self._explorer_double_clicked)
 
-        self.explorer.setStyleSheet("""
-            QTreeView {
-                background: #1b1e25;
-                border: none;
-                color: #d7dbe5;
-                font-size: 12px;
-                outline: none;
-                padding: 5px;
-            }
-
-            QTreeView::item {
-                height: 27px;
-                padding-left: 3px;
-            }
-
-            QTreeView::item:hover {
-                background: #292e39;
-            }
-
-            QTreeView::item:selected {
-                background: #343b55;
-                color: white;
-            }
-        """)
-
         self.explorer.setDragEnabled(True)
         self.explorer.setAcceptDrops(True)
         self.explorer.setDropIndicatorShown(True)
@@ -1329,38 +1291,25 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(sidebar)
 
         # CANVAS
-
         self.view = CanvasView(self)
-        self.view.setStyleSheet("border: 0;")
         self.splitter.addWidget(self.view)
-        self.splitter.setSizes([260, 1180])
+        self.splitter.setSizes([250, 1190])
 
         root.addWidget(self.splitter, 1)
 
         # FOOTER
-
         footer = QWidget()
-        footer.setStyleSheet("""
-            background: #20232b;
-            border-top: 1px solid #343945;
-        """)
-
+        footer.setObjectName("footer")
         foot = QHBoxLayout(footer)
-        foot.setContentsMargins(15, 6, 15, 6)
+        foot.setContentsMargins(14, 5, 14, 5)
 
         self.status_label = QLabel("Ready")
-        self.status_label.setStyleSheet("""
-            color: #8991a2;
-            font-size: 11px;
-        """)
+        self.status_label.setObjectName("statusLabel")
         foot.addWidget(self.status_label)
         foot.addStretch()
 
         self.selection_label = QLabel("0 selected")
-        self.selection_label.setStyleSheet("""
-            color: #8991a2;
-            font-size: 11px;
-        """)
+        self.selection_label.setObjectName("selectionLabel")
         foot.addWidget(self.selection_label)
 
         root.addWidget(footer)
@@ -1371,29 +1320,36 @@ class MainWindow(QMainWindow):
         save_action.triggered.connect(self.save_workspace)
         self.addAction(save_action)
 
+        cancel_connect_action = QAction(self)
+        cancel_connect_action.setShortcut(Qt.Key_Escape)
+        cancel_connect_action.triggered.connect(self._exit_connect_mode)
+        self.addAction(cancel_connect_action)
+
     def _delete_selected_explorer_item(self):
-        path = self._explorer_path(self.explorer.currentIndex())
+        index = self.explorer.currentIndex()
+        if not index.isValid():
+            return
+        path = self._explorer_path(index)
         if path is not None:
             self._delete_path(path)
 
+    def _exit_connect_mode(self):
+        if not hasattr(self, "view"):
+            return
+        was_active = self.view.connect_mode or self.pending_connection is not None
+        self.view.connect_mode = False
+        self.pending_connection = None
+        self.view.viewport().setCursor(Qt.ArrowCursor)
+        if hasattr(self, "connect_button"):
+            self.connect_button.setChecked(False)
+        if was_active and hasattr(self, "status_label"):
+            self.status_label.setText("Ready")
+
     def _small_button(self, text):
         button = QPushButton(text)
-        button.setFixedSize(25, 25)
+        button.setObjectName("iconButton")
+        button.setFixedSize(26, 26)
         button.setCursor(Qt.PointingHandCursor)
-        button.setStyleSheet("""
-            QPushButton {
-                background: transparent;
-                border: none;
-                border-radius: 4px;
-                color: #aeb5c5;
-                font-size: 15px;
-            }
-
-            QPushButton:hover {
-                background: #343945;
-                color: white;
-            }
-        """)
         return button
 
     # ==================================================
@@ -1479,15 +1435,14 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def toggle_connect(self):
-        self.view.connect_mode = not self.view.connect_mode
-        self.pending_connection = None
-
         if self.view.connect_mode:
-            self.status_label.setText("Connect mode: select two nodes")
-            self.view.viewport().setCursor(Qt.CrossCursor)
+            self._exit_connect_mode()
         else:
-            self.status_label.setText("Ready")
-            self.view.viewport().setCursor(Qt.ArrowCursor)
+            self.view.connect_mode = True
+            self.pending_connection = None
+            self.connect_button.setChecked(True)
+            self.status_label.setText("Connect mode: select two nodes (Esc to cancel)")
+            self.view.viewport().setCursor(Qt.CrossCursor)
 
     def _connect_click(self, node):
         if node is None:
@@ -1526,12 +1481,14 @@ class MainWindow(QMainWindow):
 
     def delete_selected(self):
         selected = self.view.scene().selectedItems()
-
         selected_nodes = [item for item in selected if isinstance(item, NodeItem)]
         if not selected_nodes:
             return
 
         selected_ids = {node.node_id for node in selected_nodes}
+
+        if self.pending_connection is not None and self.pending_connection.node_id in selected_ids:
+            self.pending_connection = None
 
         for edge in list(self.connections):
             if (
@@ -1550,7 +1507,7 @@ class MainWindow(QMainWindow):
             self.nodes.pop(node.node_id, None)
 
         self._schedule_save()
-
+        
     # ==================================================
     # SELECTION & AUTOSAVE
     # ==================================================

@@ -1,21 +1,22 @@
-from PySide6.QtCore import Qt, QRectF, QPointF
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QColor,
     QBrush,
-    QPen,
+    QColor,
     QFont,
     QPainterPath,
+    QPen,
     QPixmap,
     QTextOption,
 )
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QGraphicsPathItem
-
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsTextItem
 
 MIN_NODE_W = 270
 MAX_NODE_W = 560
-MIN_NODE_H = 190
+MIN_NODE_H = 180
 MAX_NODE_H = 720
-BODY_MIN_H = 120
+BODY_MIN_H = 110
+HEADER_PAD_X = 14
+CARD_RADIUS = 10
 
 
 class NodeItem(QGraphicsItem):
@@ -34,12 +35,9 @@ class NodeItem(QGraphicsItem):
         self.image_path = None
         self.edges = []
 
-        # Cache untuk performa zoom & pan pada node gambar
         self._source_pixmap = None
         self._scaled_pixmap = None
         self._scaled_size = (0, 0)
-
-        # Guard agar update_geometry tidak memicu loop sinyal tak terbatas
         self._updating_geometry = False
 
         defaults = {
@@ -47,44 +45,38 @@ class NodeItem(QGraphicsItem):
             "code": "Code Snippet",
             "image": "Image Reference",
         }
-
         self.title = title or defaults.get(kind, "Node")
 
         self.node_width = MIN_NODE_W
         self.node_height = MIN_NODE_H
-        self.body_y = 55
+        self.body_y = 50
 
         self.setFlags(
             QGraphicsItem.ItemIsMovable
             | QGraphicsItem.ItemIsSelectable
             | QGraphicsItem.ItemSendsGeometryChanges
         )
-
-        # Hindari device-coordinate cache yang mahal saat zoom
         self.setCacheMode(QGraphicsItem.NoCache)
 
         wrap_option = QTextOption()
-        wrap_option.setWrapMode(
-            QTextOption.WrapAtWordBoundaryOrAnywhere
-        )
+        wrap_option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
 
+        # Title
         self.title_item = QGraphicsTextItem(self.title, self)
-        self.title_item.setDefaultTextColor(QColor("#f3f4f8"))
-
+        self.title_item.setDefaultTextColor(QColor("#f2f2f7"))
         title_font = QFont("Segoe UI", 10)
         title_font.setBold(True)
         self.title_item.setFont(title_font)
-        self.title_item.setPos(13, 8)
+        self.title_item.setPos(HEADER_PAD_X, 9)
         self.title_item.setTextInteractionFlags(Qt.TextEditorInteraction)
         self.title_item.document().setDefaultTextOption(wrap_option)
 
+        # Body
         self.body_item = QGraphicsTextItem(self)
-        self.body_item.setDefaultTextColor(QColor("#d0d3dc"))
-
-        body_font = QFont(
-            "Consolas" if kind == "code" else "Segoe UI",
-            9,
+        self.body_item.setDefaultTextColor(
+            QColor("#c8c8d4") if kind != "code" else QColor("#d8d8e2")
         )
+        body_font = QFont("Consolas" if kind == "code" else "Segoe UI", 9)
         self.body_item.setFont(body_font)
         self.body_item.document().setDefaultTextOption(wrap_option)
 
@@ -103,14 +95,13 @@ class NodeItem(QGraphicsItem):
         if image_path:
             self.set_image_path(image_path, update_geom=False)
 
-        self.title_item.document().contentsChanged.connect(
-            self.update_geometry
-        )
-        self.body_item.document().contentsChanged.connect(
-            self.update_geometry
-        )
+        self.title_item.document().contentsChanged.connect(self.update_geometry)
+        self.body_item.document().contentsChanged.connect(self.update_geometry)
 
         self.update_geometry()
+
+    def card_rect(self):
+        return QRectF(0, 0, self.node_width, self.node_height)
 
     def set_image_path(self, image_path, update_geom=True):
         self.image_path = image_path
@@ -138,21 +129,15 @@ class NodeItem(QGraphicsItem):
                 w,
                 h,
                 Qt.KeepAspectRatio,
-                Qt.FastTransformation,
+                Qt.SmoothTransformation,
             )
             self._scaled_size = (w, h)
 
         return self._scaled_pixmap
 
     def boundingRect(self):
-        # Beri ruang untuk outline seleksi agar tidak terpotong
-        # dan seluruh area yang digambar ikut diperhitungkan Qt.
-        return QRectF(
-            -4,
-            -4,
-            self.node_width + 8,
-            self.node_height + 8,
-        )
+        # Margin 8px agar outline seleksi tetap di dalam area gambar Qt
+        return self.card_rect().adjusted(-8, -8, 8, 8)
 
     def update_geometry(self):
         if self._updating_geometry:
@@ -162,9 +147,9 @@ class NodeItem(QGraphicsItem):
         try:
             self.prepareGeometryChange()
 
-            # 1. Hitung lebar ideal dari judul dan isi body
+            # Beri ruang untuk badge tipe di pojok kanan atas
             self.title_item.setTextWidth(-1)
-            title_ideal_w = self.title_item.document().idealWidth()
+            title_ideal_w = self.title_item.document().idealWidth() + 58
 
             if self.kind != "image":
                 self.body_item.setTextWidth(-1)
@@ -172,20 +157,18 @@ class NodeItem(QGraphicsItem):
             else:
                 body_ideal_w = 0
 
-            desired_w = max(title_ideal_w, body_ideal_w) + 26
+            desired_w = max(title_ideal_w, body_ideal_w) + (HEADER_PAD_X * 2)
             self.node_width = max(MIN_NODE_W, min(MAX_NODE_W, desired_w))
 
-            inner_w = self.node_width - 26
+            inner_w = self.node_width - (HEADER_PAD_X * 2)
 
-            # 2. Terapkan lebar ke judul & hitung posisi body
-            self.title_item.setTextWidth(inner_w)
+            self.title_item.setTextWidth(max(80, inner_w - 50))
             title_height = self.title_item.boundingRect().height()
 
-            self.body_y = max(55, 15 + title_height + 12)
-            self.body_item.setPos(13, self.body_y)
+            self.body_y = max(46, 12 + title_height + 10)
+            self.body_item.setPos(HEADER_PAD_X, self.body_y)
             self.body_item.setTextWidth(inner_w)
 
-            # 3. Hitung tinggi node berdasarkan konten
             if self.kind == "image":
                 img_h = 210
                 if self._source_pixmap and not self._source_pixmap.isNull():
@@ -202,46 +185,68 @@ class NodeItem(QGraphicsItem):
 
             self.node_height = max(MIN_NODE_H, min(MAX_NODE_H, desired_h))
 
-            # Reset cache scaled pixmap jika ukuran area gambar berubah
             self._scaled_pixmap = None
             self._scaled_size = (0, 0)
 
             self.update()
-
             for edge in self.edges:
                 edge.update_path()
         finally:
             self._updating_geometry = False
 
     def paint(self, painter, option, widget=None):
+        rect = self.card_rect()
+        header_h = self.body_y - 6
+
         if self.kind == "note":
-            fill = QColor("#252a35")
-            accent = QColor("#e6b85c")
+            fill = QColor("#16161a")
+            header_fill = QColor("#1c1c22")
+            badge_text = "NOTE"
+            accent = QColor("#b8b8c4")
         elif self.kind == "code":
-            fill = QColor("#222b31")
-            accent = QColor("#69c6a5")
+            fill = QColor("#14161a")
+            header_fill = QColor("#1a1e24")
+            badge_text = "CODE"
+            accent = QColor("#8f9cb5")
         else:
-            fill = QColor("#2a2633")
-            accent = QColor("#ad91e8")
+            fill = QColor("#161519")
+            header_fill = QColor("#1e1c22")
+            badge_text = "IMG"
+            accent = QColor("#a8a2b8")
 
-        painter.setPen(QPen(accent, 1.5))
-        painter.setBrush(QBrush(fill))
-        painter.drawRoundedRect(self.boundingRect(), 11, 11)
+        border_color = QColor("#d8d8e0") if self.isSelected() else QColor("#2a2a33")
+        border_width = 1.6 if self.isSelected() else 1.0
 
-        painter.setPen(QPen(QColor("#414754"), 1))
-        painter.drawLine(
-            12,
-            self.body_y - 9,
-            self.node_width - 12,
-            self.body_y - 9,
-        )
+        # Card body (clip rounded corners for header bar)
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
 
+        painter.save()
+        painter.setClipPath(clip_path)
+        painter.fillRect(rect, fill)
+        painter.fillRect(QRectF(0, 0, self.node_width, header_h), header_fill)
+
+        # Hairline divider under header
+        painter.setPen(QPen(QColor("#26262e"), 1))
+        painter.drawLine(0, int(header_h), int(self.node_width), int(header_h))
+        painter.restore()
+
+        # Type badge (top-right)
+        badge_font = QFont("Segoe UI", 7)
+        badge_font.setBold(True)
+        badge_font.setLetterSpacing(QFont.AbsoluteSpacing, 0.8)
+        painter.setFont(badge_font)
+        painter.setPen(QPen(accent))
+        badge_rect = QRectF(self.node_width - 54, 11, 42, 16)
+        painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, badge_text)
+
+        # Image preview
         if self.kind == "image" and self._source_pixmap is not None:
             target = QRectF(
-                13,
+                HEADER_PAD_X,
                 self.body_y,
-                self.node_width - 26,
-                max(20, self.node_height - self.body_y - 13),
+                self.node_width - (HEADER_PAD_X * 2),
+                max(20, self.node_height - self.body_y - 14),
             )
             scaled = self._get_scaled_pixmap(target.width(), target.height())
             if scaled is not None and not scaled.isNull():
@@ -249,19 +254,23 @@ class NodeItem(QGraphicsItem):
                 y = target.y() + (target.height() - scaled.height()) / 2
                 painter.drawPixmap(QPointF(x, y), scaled)
 
+        # Outer border
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(border_color, border_width))
+        painter.drawRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
+
+        # Soft outer selection ring (aman di dalam boundingRect -8..+8)
         if self.isSelected():
-            painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(QColor("#8d9aff"), 2, Qt.DashLine))
-            painter.drawRoundedRect(
-                self.boundingRect().adjusted(-3, -3, 3, 3),
-                13,
-                13,
-            )
+            painter.setPen(QPen(QColor(220, 220, 230, 60), 3.0))
+            painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), CARD_RADIUS + 3, CARD_RADIUS + 3)
 
     def itemChange(self, change, value):
         result = super().itemChange(change, value)
 
-        if change == QGraphicsItem.ItemPositionHasChanged:
+        if change in (
+            QGraphicsItem.ItemPositionHasChanged,
+            QGraphicsItem.ItemSelectedHasChanged,
+        ):
             for edge in self.edges:
                 edge.update_path()
 
@@ -285,17 +294,7 @@ class ConnectionItem(QGraphicsPathItem):
 
         self.source = source
         self.target = target
-
         self.setZValue(-1)
-
-        self.setPen(
-            QPen(
-                QColor("#75809a"),
-                2.2,
-                Qt.SolidLine,
-                Qt.RoundCap,
-            )
-        )
 
         source.edges.append(self)
         target.edges.append(self)
@@ -306,7 +305,7 @@ class ConnectionItem(QGraphicsPathItem):
         start = self.source.sceneBoundingRect().center()
         end = self.target.sceneBoundingRect().center()
 
-        distance = max(55, abs(end.x() - start.x()) * 0.45)
+        distance = max(60, abs(end.x() - start.x()) * 0.45)
 
         path = QPainterPath(start)
         path.cubicTo(
@@ -314,8 +313,13 @@ class ConnectionItem(QGraphicsPathItem):
             QPointF(end.x() - distance, end.y()),
             end,
         )
-
         self.setPath(path)
+
+        highlighted = self.source.isSelected() or self.target.isSelected()
+        color = QColor("#b8b8c8") if highlighted else QColor("#454552")
+        width = 2.2 if highlighted else 1.6
+
+        self.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap))
 
     def to_dict(self):
         return {
