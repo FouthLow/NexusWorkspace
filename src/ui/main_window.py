@@ -1,3 +1,10 @@
+"""Main window module for Nexus Workspace.
+
+Provides the project-aware infinite node canvas, collapsible file explorer,
+undo/redo snapshot history, command palette, export tools, and user settings
+integration.
+"""
+
 import inspect
 import json
 import shutil
@@ -23,9 +30,11 @@ from PySide6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
+    QFont,
     QImage,
     QKeySequence,
     QPainter,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -56,7 +65,8 @@ from PySide6.QtWidgets import (
 from canvas.items import ConnectionItem, NodeItem
 from canvas.view import CanvasView
 from ui.icons import get_icon
-from ui.theme import apply_theme
+from ui.settings_dialog import SettingsDialog
+from ui.theme import DEFAULT_SETTINGS, apply_theme, get_theme_palette, load_custom_font
 
 APP_DIR = Path(__file__).resolve().parents[2]
 LEGACY_SAVE_FILE = APP_DIR / ".workspace" / "workspace.json"
@@ -102,6 +112,7 @@ class NexusIconProvider(QFileIconProvider):
         return self._cache[key]
 
     def icon(self, arg):
+        """Return a cached SVG icon based on file type or folder flag."""
         if isinstance(arg, QFileInfo):
             if arg.isDir():
                 return self._cached("dir", "folder", "#8f94ab")
@@ -179,6 +190,7 @@ class CommandPaletteDialog(QDialog):
             )
 
     def eventFilter(self, obj, event):
+        """Allow arrow keys and Enter to control the result list from the input."""
         if obj is self.search_input and event.type() == QEvent.KeyPress:
             key = event.key()
             if key in (Qt.Key_Down, Qt.Key_Up):
@@ -207,8 +219,7 @@ class CommandPaletteDialog(QDialog):
             if query and query not in haystack:
                 continue
 
-            display = f"{label}    —  {category}"
-            item = QListWidgetItem(display)
+            item = QListWidgetItem(f"{label}    —  {category}")
             icon_name = entry.get("icon", "search")
             icon_color = entry.get("color", "#9da2b8")
             item.setIcon(
@@ -225,6 +236,7 @@ class CommandPaletteDialog(QDialog):
         self.accept()
 
     def run_selected(self):
+        """Execute the callback associated with the accepted palette entry."""
         if callable(self._selected_callback):
             self._selected_callback()
 
@@ -237,6 +249,7 @@ class ExplorerTreeView(QTreeView):
         self.drop_handler = None
 
     def dropEvent(self, event):
+        """Forward local file drops to the assigned conflict-aware drop handler."""
         if self.drop_handler is None:
             event.ignore()
             return
@@ -266,15 +279,20 @@ class ExplorerTreeView(QTreeView):
 
 
 class MainWindow(QMainWindow):
+    """Primary application window hosting the navigator sidebar and node canvas."""
+
     def __init__(self):
         super().__init__()
-
-        apply_theme(QApplication.instance())
 
         self.setWindowTitle("Nexus Workspace")
         self.resize(1440, 900)
 
         self.settings = QSettings("NexusWorkspace", "NexusWorkspace")
+        self._autosave_enabled = True
+        self._load_and_apply_preferences()
+
+        # Global shortcut to open Settings dialog
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=self.open_settings)
 
         self.project_root = None
         self.document_path = None
@@ -305,10 +323,15 @@ class MainWindow(QMainWindow):
         self._setup_explorer()
         self._build_ui()
 
+        prefs = self._load_preferences()
+        self._autosave_enabled = bool(prefs.get("autosave_enabled", True))
         self.autosave = QTimer(self)
         self.autosave.setSingleShot(True)
-        self.autosave.setInterval(1800)
+        self.autosave.setInterval(int(prefs.get("autosave_interval", 1500)))
         self.autosave.timeout.connect(self.save_workspace)
+
+        # Re-apply preferences after CanvasView exists so grid/background sync
+        self.apply_preferences(prefs, save=False)
 
         self.view.scene().selectionChanged.connect(self._selection_changed)
         self.view.connect_click.connect(self._connect_click)
@@ -317,7 +340,11 @@ class MainWindow(QMainWindow):
         self._sync_zoom_label()
         self._reposition_overlays()
         self._update_undo_buttons()
-        self._restore_last_project()
+
+        if prefs.get("restore_last_project", True):
+            self._restore_last_project()
+        else:
+            self._set_status("No project open", "saved")
 
     # ==================================================
     # ICON HELPER
@@ -325,6 +352,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _set_btn_icon(btn, icon_name, color="#c8cbd8", active_color="#ffffff", size=16):
+        """Assign a monochrome SVG icon and size to a QPushButton."""
         btn.setIcon(
             get_icon(icon_name, color=color, active_color=active_color, size=size)
         )
@@ -335,12 +363,14 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def _project_metadata_path(self, root=None):
+        """Return the path to .nexus/project.json for the given project root."""
         root = root or self.project_root
         if root is None:
             return None
         return root / PROJECT_METADATA_DIR / PROJECT_METADATA_FILE
 
     def _initialize_project(self, root):
+        """Ensure .nexus/project.json exists and is valid JSON."""
         root = Path(root).resolve()
         metadata_dir = root / PROJECT_METADATA_DIR
         metadata_file = metadata_dir / PROJECT_METADATA_FILE
@@ -371,6 +401,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _restore_last_project(self):
+        """Reopen the last used project directory if it still exists."""
         last_project = self.settings.value("last_project", "")
         if not last_project:
             self._set_status("No project open", "saved")
@@ -383,6 +414,7 @@ class MainWindow(QMainWindow):
             self._set_status("No project open", "saved")
 
     def create_project(self):
+        """Prompt user for a location and name, then create and open a project."""
         parent = QFileDialog.getExistingDirectory(
             self,
             "Choose Project Location",
@@ -439,6 +471,7 @@ class MainWindow(QMainWindow):
             self.create_canvas(target_folder=project_path, default_name="Welcome")
 
     def open_project(self, root):
+        """Switch workspace context to the specified project directory."""
         root = Path(root).resolve()
         if not root.is_dir():
             return False
@@ -478,6 +511,7 @@ class MainWindow(QMainWindow):
         return True
 
     def choose_project(self):
+        """Open a folder picker dialog to switch projects."""
         folder = QFileDialog.getExistingDirectory(
             self,
             "Open Project Folder",
@@ -495,6 +529,7 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def create_canvas(self, target_folder=None, default_name=DEFAULT_CANVAS_NAME):
+        """Create a new .ns canvas file inside the project and load it."""
         if self.project_root is None:
             QMessageBox.information(
                 self,
@@ -557,6 +592,7 @@ class MainWindow(QMainWindow):
         return None
 
     def _serialize_document(self):
+        """Convert active nodes and connections into a JSON-serializable dict."""
         nodes_data = []
 
         for node in self.nodes.values():
@@ -587,6 +623,7 @@ class MainWindow(QMainWindow):
         )
 
     def save_workspace(self):
+        """Persist the active canvas atomically via a temporary file."""
         if self.document_path is None or self.loading_document:
             return False
 
@@ -621,6 +658,7 @@ class MainWindow(QMainWindow):
             return False
 
     def _create_edge(self, source, target, source_port=None, target_port=None):
+        """Instantiate and register a ConnectionItem between two nodes."""
         if (
             _SUPPORTS_PORTS
             and source_port is not None
@@ -639,6 +677,7 @@ class MainWindow(QMainWindow):
         return edge
 
     def _clear_canvas(self):
+        """Remove all nodes, edges, and transient connection state from the scene."""
         for edge in list(self.connections):
             if hasattr(edge, "cleanup"):
                 edge.cleanup()
@@ -649,6 +688,7 @@ class MainWindow(QMainWindow):
         self._selection_changed()
 
     def _resolve_image_path(self, stored_path):
+        """Resolve an absolute or project-relative stored image path."""
         if not stored_path:
             return None
 
@@ -668,6 +708,7 @@ class MainWindow(QMainWindow):
         return None
 
     def _populate_from_data(self, data):
+        """Rebuild canvas nodes and edges from parsed document data."""
         saved_nodes = data.get("nodes", [])
         saved_connections = data.get("connections", [])
 
@@ -676,7 +717,7 @@ class MainWindow(QMainWindow):
                 continue
 
             image_path = self._resolve_image_path(item.get("image_path"))
-            self._new_node(
+            node = self._new_node(
                 kind=item.get("kind", "note"),
                 title=item.get("title"),
                 body=item.get("body", ""),
@@ -684,6 +725,12 @@ class MainWindow(QMainWindow):
                 pos=(item.get("x", 0), item.get("y", 0)),
                 node_id=item.get("id"),
             )
+            if item.get("tags") and hasattr(node, "set_tags"):
+                node.set_tags(item["tags"])
+            if item.get("accent_color") and hasattr(node, "set_accent_color"):
+                node.set_accent_color(item["accent_color"])
+            if item.get("locked") and hasattr(node, "set_locked"):
+                node.set_locked(item["locked"])
 
         for item in saved_connections:
             if not isinstance(item, dict):
@@ -701,6 +748,7 @@ class MainWindow(QMainWindow):
                 )
 
     def _load_document(self, path):
+        """Load and display a .ns canvas document from disk."""
         path = Path(path).resolve()
 
         if path.suffix.lower() != DOCUMENT_EXTENSION or not path.is_file():
@@ -713,7 +761,6 @@ class MainWindow(QMainWindow):
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("Invalid document format.")
-
             if not isinstance(data.get("nodes", []), list):
                 raise ValueError("Invalid nodes data.")
             if not isinstance(data.get("connections", []), list):
@@ -748,6 +795,9 @@ class MainWindow(QMainWindow):
         finally:
             self.loading_document = False
 
+        # Re-apply active code font to newly loaded code nodes
+        self.apply_preferences(self._load_preferences(), save=False)
+
         self._reset_undo_history(set_baseline=True)
         self._update_document_title()
         self._set_status("Saved", "saved")
@@ -758,6 +808,7 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def _reset_undo_history(self, set_baseline=True):
+        """Clear undo/redo stacks and optionally record the current baseline."""
         self._undo_stack.clear()
         self._redo_stack.clear()
         if set_baseline and self.document_path is not None:
@@ -774,6 +825,7 @@ class MainWindow(QMainWindow):
             self._undo_stack.pop(0)
 
     def _record_undo_before_mutation(self):
+        """Capture current document state before a structural canvas change."""
         if self.document_path is None or self.loading_document:
             return
         current = self._snapshot_json()
@@ -815,10 +867,10 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     def undo(self):
+        """Undo local text editing inside a card or restore previous canvas state."""
         if self.document_path is None:
             return
 
-        # Prioritize local text undo when actively editing inside a node card
         if self.view.hasFocus():
             focus_item = self.view.scene().focusItem()
             if (
@@ -847,6 +899,7 @@ class MainWindow(QMainWindow):
         self._set_status("Undone", "unsaved")
 
     def redo(self):
+        """Redo local text editing inside a card or reapply undone canvas state."""
         if self.document_path is None:
             return
 
@@ -873,13 +926,14 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def open_command_palette(self):
+        """Open the searchable quick command palette (Ctrl+K)."""
         entries = []
 
-        # Quick commands
         commands = [
             ("New Note", "Command", "note", "#c5c5d4", "add card text", self.add_note),
             ("New Code Snippet", "Command", "code", "#7ea6e0", "add script code", self.add_code),
             ("Import Image", "Command", "image", "#b598d6", "add reference img", self.add_image),
+            ("Open Settings", "Command", "search", "#9da2b8", "theme font grid prefs ctrl+,", self.open_settings),
             ("Toggle Explorer Sidebar", "Command", "sidebar", "#9da2b8", "hide show folder ctrl+b", self.toggle_sidebar),
             ("Fit Canvas View", "Command", "maximize", "#9da2b8", "center zoom frame", self.fit_canvas_view),
             ("Reset Zoom (100%)", "Command", "search", "#9da2b8", "zoom", self._reset_zoom),
@@ -902,7 +956,6 @@ class MainWindow(QMainWindow):
                 }
             )
 
-        # Nodes in current canvas
         for node in self.nodes.values():
             title = node.title_item.toPlainText().strip() or f"Untitled {node.kind}"
             body = node.body_item.toPlainText().strip()[:80]
@@ -919,7 +972,6 @@ class MainWindow(QMainWindow):
                 }
             )
 
-        # Other canvas documents in project
         if self.project_root is not None and self.project_root.is_dir():
             for ns_file in sorted(self.project_root.rglob(f"*{DOCUMENT_EXTENSION}")):
                 if PROJECT_METADATA_DIR in ns_file.parts:
@@ -1031,6 +1083,7 @@ class MainWindow(QMainWindow):
             self._delete_selected_explorer_item()
 
     def export_png(self):
+        """Render the current canvas bounding box to a high-DPI PNG image."""
         if not self.nodes:
             QMessageBox.information(
                 self, "Empty Canvas", "Add at least one node before exporting."
@@ -1063,7 +1116,8 @@ class MainWindow(QMainWindow):
             h = max(1, int(h * clamp))
 
         image = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-        image.fill(QColor("#0b0b0e"))
+        palette = get_theme_palette(self._load_preferences().get("theme", "Obsidian"))
+        image.fill(QColor(palette["canvas_bg"]))
 
         selected = list(scene.selectedItems())
         scene.clearSelection()
@@ -1086,6 +1140,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export Failed", "Could not save PNG image.")
 
     def export_json(self):
+        """Save a standalone copy of the serialized canvas document."""
         if self.document_path is None:
             QMessageBox.information(
                 self, "No Canvas", "Open or create a canvas first."
@@ -1124,6 +1179,7 @@ class MainWindow(QMainWindow):
         self.explorer_model.setRootPath("")
 
     def refresh_explorer(self):
+        """Refresh the QFileSystemModel root index for the active project."""
         if self.project_root is None or not hasattr(self, "explorer"):
             return
 
@@ -1304,6 +1360,7 @@ class MainWindow(QMainWindow):
                 return None
 
     def create_folder(self, target_folder=None):
+        """Create a new subfolder inside the project."""
         folder = self._resolve_target_folder(target_folder)
         if folder is None:
             return
@@ -1328,6 +1385,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Create Folder Failed", str(error))
 
     def create_file(self, target_folder=None):
+        """Create a new file (or .ns canvas if extension matches) in the project."""
         folder = self._resolve_target_folder(target_folder)
         if folder is None:
             return
@@ -1572,6 +1630,7 @@ class MainWindow(QMainWindow):
         shutil.move(str(source), str(destination))
 
     def _drop_paths(self, source_paths, target_path):
+        """Move dragged Explorer items into the destination folder with conflict prompts."""
         if self.project_root is None:
             return False
 
@@ -1830,6 +1889,7 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def _build_ui(self):
+        """Construct the topbar, collapsible sidebar, canvas host, and floating overlays."""
         central = QWidget()
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -1923,7 +1983,7 @@ class MainWindow(QMainWindow):
 
         bar.addStretch()
 
-        # Right controls: Project Menu + Export
+        # Right controls: Project | Settings | Export
         self.project_btn = QPushButton("Project")
         self.project_btn.setObjectName("ghostButton")
         self.project_btn.setCursor(Qt.PointingHandCursor)
@@ -1931,6 +1991,13 @@ class MainWindow(QMainWindow):
         self._set_btn_icon(self.project_btn, "folder", "#a8adc2", "#ffffff", 15)
         self.project_btn.clicked.connect(self._show_project_menu)
         bar.addWidget(self.project_btn)
+
+        self.settings_btn = QPushButton("Settings")
+        self.settings_btn.setObjectName("ghostButton")
+        self.settings_btn.setCursor(Qt.PointingHandCursor)
+        self.settings_btn.setToolTip("Open Settings (Ctrl+,)")
+        self.settings_btn.clicked.connect(self.open_settings)
+        bar.addWidget(self.settings_btn)
 
         self.export_btn = QPushButton("Export")
         self.export_btn.setObjectName("exportButton")
@@ -2181,26 +2248,24 @@ class MainWindow(QMainWindow):
             self.status_dot.style().polish(self.status_dot)
 
     def _reposition_overlays(self):
+        """Anchor floating dock, zoom pill, and selection badge inside the canvas host."""
         if not hasattr(self, "canvas_host"):
             return
         w = self.canvas_host.width()
         h = self.canvas_host.height()
 
-        # Bottom-center floating dock
         self.floating_dock.adjustSize()
         dw = self.floating_dock.width()
         dh = self.floating_dock.height()
         self.floating_dock.move(max(12, (w - dw) // 2), max(12, h - dh - 18))
         self.floating_dock.raise_()
 
-        # Bottom-right zoom pill
         self.zoom_pill.adjustSize()
         zw = self.zoom_pill.width()
         zh = self.zoom_pill.height()
         self.zoom_pill.move(max(12, w - zw - 18), max(12, h - zh - 18))
         self.zoom_pill.raise_()
 
-        # Top-right selection badge
         self.selection_label.adjustSize()
         sw = self.selection_label.width()
         self.selection_label.move(max(12, w - sw - 18), 16)
@@ -2220,6 +2285,7 @@ class MainWindow(QMainWindow):
         self._reposition_overlays()
 
     def toggle_sidebar(self):
+        """Smoothly collapse or expand the left Navigator sidebar (Ctrl+B)."""
         if self._sidebar_anim is not None:
             self._sidebar_anim.stop()
 
@@ -2277,6 +2343,7 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def _set_tool(self, tool):
+        """Switch active canvas interaction mode: 'select', 'pan', or 'connect'."""
         self._active_tool = tool
         self.select_btn.setChecked(tool == "select")
         self.pan_btn.setChecked(tool == "pan")
@@ -2324,6 +2391,7 @@ class MainWindow(QMainWindow):
         self._sync_zoom_label()
 
     def fit_canvas_view(self):
+        """Zoom and pan so all canvas items fit within the viewport."""
         if not self.nodes:
             self._reset_zoom()
             return
@@ -2357,6 +2425,7 @@ class MainWindow(QMainWindow):
         pos=None,
         node_id=None,
     ):
+        """Create, place, and wire up a NodeItem on the active canvas."""
         node_id = node_id or uuid.uuid4().hex[:10]
         node = NodeItem(node_id, kind, title, body, image_path)
         self.view.scene().addItem(node)
@@ -2376,6 +2445,7 @@ class MainWindow(QMainWindow):
         return node
 
     def add_note(self):
+        """Add a new note node at the center of the viewport."""
         if self.document_path is None:
             QMessageBox.information(
                 self, "No Canvas", "Create or open a canvas first."
@@ -2386,16 +2456,25 @@ class MainWindow(QMainWindow):
         self._sync_snapshot_baseline()
 
     def add_code(self):
+        """Add a new code snippet node using the configured monospace font."""
         if self.document_path is None:
             QMessageBox.information(
                 self, "No Canvas", "Create or open a canvas first."
             )
             return
         self._record_undo_before_mutation()
-        self._new_node("code")
+        node = self._new_node("code")
+        prefs = self._load_preferences()
+        code_family = load_custom_font(
+            prefs.get("code_font_path", ""),
+            prefs.get("code_font_family", "Consolas"),
+        )
+        node.body_item.setFont(QFont(code_family, int(prefs.get("code_font_size", 10))))
+        node.update_geometry()
         self._sync_snapshot_baseline()
 
     def add_image(self):
+        """Prompt for an image file, copy it into .nexus/assets, and add an image node."""
         if self.document_path is None or self.project_root is None:
             QMessageBox.information(
                 self,
@@ -2437,6 +2516,7 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def toggle_connect(self):
+        """Toggle click-to-connect tool mode."""
         if self._active_tool == "connect":
             self._set_tool("select")
         else:
@@ -2478,6 +2558,7 @@ class MainWindow(QMainWindow):
     # ==================================================
 
     def delete_selected(self):
+        """Delete all currently selected nodes and their incident connections."""
         selected = self.view.scene().selectedItems()
         selected_nodes = [item for item in selected if isinstance(item, NodeItem)]
         selected_edges = [
@@ -2525,7 +2606,7 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     # ==================================================
-    # SELECTION & AUTOSAVE
+    # SELECTION, AUTOSAVE & FILE DROP
     # ==================================================
 
     def _selection_changed(self):
@@ -2545,6 +2626,7 @@ class MainWindow(QMainWindow):
             self.selection_label.hide()
 
     def _schedule_save(self):
+        """Debounce workspace saves when autosave is enabled."""
         if (
             hasattr(self, "autosave")
             and not self.loading_document
@@ -2552,9 +2634,11 @@ class MainWindow(QMainWindow):
         ):
             self._set_status("Unsaved...", "unsaved")
             self._update_undo_buttons()
-            self.autosave.start()
+            if self._autosave_enabled:
+                self.autosave.start()
 
     def _handle_canvas_drop(self, file_paths, scene_pos):
+        """Convert dropped image, code, or text files into canvas nodes."""
         if self.document_path is None or self.project_root is None:
             QMessageBox.information(
                 self,
@@ -2647,9 +2731,76 @@ class MainWindow(QMainWindow):
             self._set_status(f"Added {created} node(s)", "unsaved")
 
     # ==================================================
+    # SETTINGS & PREFERENCES
+    # ==================================================
+
+    def _load_preferences(self) -> dict:
+        """Read persisted user preferences from QSettings with defaults."""
+        cfg = dict(DEFAULT_SETTINGS)
+        for key, default in DEFAULT_SETTINGS.items():
+            val = self.settings.value(f"prefs/{key}", default)
+            if isinstance(default, bool):
+                val = str(val).lower() in ("true", "1", "yes")
+            elif isinstance(default, int):
+                val = int(val)
+            cfg[key] = val
+        return cfg
+
+    def _load_and_apply_preferences(self):
+        cfg = self._load_preferences()
+        self.apply_preferences(cfg, save=False)
+
+    def open_settings(self):
+        """Launch the Settings dialog (Ctrl+,) with live apply support."""
+        dlg = SettingsDialog(self._load_preferences(), self)
+        dlg.settings_changed.connect(
+            lambda cfg: self.apply_preferences(cfg, save=True)
+        )
+        dlg.exec()
+
+    def apply_preferences(self, cfg: dict, save: bool = True):
+        """Apply theme, custom fonts, grid options, and autosave settings live."""
+        if save:
+            for key, val in cfg.items():
+                self.settings.setValue(f"prefs/{key}", val)
+
+        # 1. Global theme & UI font
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, cfg)
+
+        # 2. Autosave timer behavior
+        self._autosave_enabled = bool(cfg.get("autosave_enabled", True))
+        if hasattr(self, "autosave"):
+            self.autosave.setInterval(int(cfg.get("autosave_interval", 1500)))
+            if not self._autosave_enabled and self.autosave.isActive():
+                self.autosave.stop()
+
+        # 3. Canvas grid & background color
+        if hasattr(self, "view") and self.view is not None:
+            self.view.grid_style = cfg.get("grid_style", "dots")
+            self.view.grid_size = int(cfg.get("grid_size", 28))
+            palette = get_theme_palette(cfg.get("theme", "Obsidian"))
+            self.view.setBackgroundBrush(QColor(palette["canvas_bg"]))
+            self.view.viewport().update()
+
+        # 4. Code font on all existing code nodes
+        code_family = load_custom_font(
+            cfg.get("code_font_path", ""),
+            cfg.get("code_font_family", "Consolas"),
+        )
+        code_size = int(cfg.get("code_font_size", 10))
+        if hasattr(self, "view") and self.view.scene() is not None:
+            for item in self.view.scene().items():
+                if isinstance(item, NodeItem) and item.kind == "code":
+                    item.body_item.setFont(QFont(code_family, code_size))
+                    item.update_geometry()
+
+    # ==================================================
     # CLOSE
     # ==================================================
 
     def closeEvent(self, event):
+        """Ensure active document is saved before closing the window."""
         self.save_workspace()
         event.accept()
