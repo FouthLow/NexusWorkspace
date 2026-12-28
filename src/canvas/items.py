@@ -1,7 +1,9 @@
 import math
 import sys
+import uuid
+from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, QRegularExpression, Qt, QTimer
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -13,6 +15,8 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QSyntaxHighlighter,
+    QTextCharFormat,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -22,27 +26,46 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsTextItem,
     QGraphicsView,
+    QInputDialog,
     QLabel,
+    QMenu,
 )
 
 MIN_NODE_W = 270
 MAX_NODE_W = 560
 MIN_NODE_H = 180
 MAX_NODE_H = 720
-BODY_MIN_H = 110
+BODY_MIN_H = 104
 HEADER_PAD_X = 14
-CARD_RADIUS = 10
+CARD_RADIUS = 12
+TAG_ROW_H = 26
+IMG_META_H = 26
 
 PORT_HIT_RADIUS = 15.0
 PORT_MARGIN = 30.0
 SNAP_PORT_DIST = 56.0
 SNAP_CARD_PAD = 22.0
 
+FRAME_HEADER_H = 34
+FRAME_PAD = 26
+FRAME_RADIUS = 14
+
 ACCENTS = {
     "note": QColor("#c5c5d4"),
     "code": QColor("#6ea8ff"),
     "image": QColor("#be96f0"),
+    "frame": QColor("#7c8299"),
 }
+
+ACCENT_PRESETS = [
+    ("Default", None),
+    ("Slate", "#8c92a8"),
+    ("Blue", "#6ea8ff"),
+    ("Purple", "#be96f0"),
+    ("Green", "#6ee7a8"),
+    ("Amber", "#f5b942"),
+    ("Rose", "#f47f94"),
+]
 
 
 def _lerp_color(c1, c2, t, alpha=255):
@@ -65,6 +88,60 @@ def _auto_ports(source, target):
     if tc.x() >= sc.x():
         return "right", "left"
     return "left", "right"
+
+
+class _CodeHighlighter(QSyntaxHighlighter):
+    """Syntax highlighting ringan untuk card tipe code."""
+
+    def __init__(self, document):
+        super().__init__(document)
+        self._rules = []
+
+        def _fmt(hex_col, bold=False, italic=False):
+            f = QTextCharFormat()
+            f.setForeground(QColor(hex_col))
+            if bold:
+                f.setFontWeight(QFont.Bold)
+            if italic:
+                f.setFontItalic(True)
+            return f
+
+        kw_fmt = _fmt("#c792ea", bold=True)
+        keywords = [
+            "def", "class", "return", "if", "elif", "else", "for", "while",
+            "try", "except", "finally", "import", "from", "as", "with", "pass",
+            "break", "continue", "and", "or", "not", "in", "is", "lambda",
+            "yield", "async", "await", "True", "False", "None", "self",
+            "func", "var", "let", "const", "fn", "pub", "mut", "struct",
+            "enum", "match", "use", "impl", "true", "false", "null", "new",
+        ]
+        for kw in keywords:
+            self._rules.append((QRegularExpression(rf"\b{kw}\b"), kw_fmt))
+
+        fn_fmt = _fmt("#82aaff")
+        self._rules.append(
+            (QRegularExpression(r"\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"), fn_fmt)
+        )
+
+        num_fmt = _fmt("#f78c6c")
+        self._rules.append(
+            (QRegularExpression(r"\b\d+(\.\d+)?\b"), num_fmt)
+        )
+
+        str_fmt = _fmt("#a8e09b")
+        self._rules.append((QRegularExpression(r'"[^"\\]*(\\.[^"\\]*)*"'), str_fmt))
+        self._rules.append((QRegularExpression(r"'[^'\\]*(\\.[^'\\]*)*'"), str_fmt))
+
+        cmt_fmt = _fmt("#646a82", italic=True)
+        self._rules.append((QRegularExpression(r"#[^\n]*"), cmt_fmt))
+        self._rules.append((QRegularExpression(r"//[^\n]*"), cmt_fmt))
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self._rules:
+            it = pattern.globalMatch(text)
+            while it.hasNext():
+                m = it.next()
+                self.setFormat(m.capturedStart(), m.capturedLength(), fmt)
 
 
 class _AnimTicker:
@@ -169,7 +246,6 @@ class LiveDragWire(QGraphicsPathItem):
                     self.scene().removeItem(self)
                 return
 
-        # Spring snappy pada ujung benang agar terasa magnetik saat snap
         stiffness = 380.0 if self._canceling else (330.0 if self.snap_node else 260.0)
         damping = 26.0 if self._canceling else 20.0
 
@@ -187,7 +263,6 @@ class LiveDragWire(QGraphicsPathItem):
             self._tip_pos.y() + self._tip_vel.y() * dt,
         )
 
-        # Lengkungan tengah sedikit tertinggal mengikuti kecepatan tarik
         target_mid_x = max(-60.0, min(60.0, -self._tip_vel.x() * 0.025))
         target_mid_y = max(-60.0, min(60.0, -self._tip_vel.y() * 0.025))
         blend = min(1.0, dt * 10.0)
@@ -218,7 +293,6 @@ class LiveDragWire(QGraphicsPathItem):
                 e.y() + sag + self._mid_offset.y() * 0.7,
             )
         else:
-            # Arahkan tangen ujung bebas mengikuti arah balik ke sumber
             if dist > 1.0:
                 c2 = QPointF(
                     e.x() - (dx / dist) * (handle * 0.55) + self._mid_offset.x(),
@@ -245,9 +319,9 @@ class LiveDragWire(QGraphicsPathItem):
 
         snapped = self.snap_node is not None
         opacity = max(0.0, 1.0 - self._cancel_progress) if self._canceling else 1.0
-        c_start = QColor(ACCENTS.get(self.source.kind, QColor("#c5c5d4")))
+        c_start = self.source.accent_qcolor()
         c_end = (
-            QColor(ACCENTS.get(self.snap_node.kind, QColor("#ffffff")))
+            self.snap_node.accent_qcolor()
             if snapped
             else _lerp_color(c_start, QColor("#ffffff"), 0.45)
         )
@@ -256,7 +330,6 @@ class LiveDragWire(QGraphicsPathItem):
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setOpacity(opacity)
 
-        # 1. Outer soft glow
         glow_grad = QLinearGradient(self._start, self._tip_pos)
         g_alpha = 115 if snapped else 72
         g_alpha = int(min(180, g_alpha + self._snap_flash * 65))
@@ -268,14 +341,14 @@ class LiveDragWire(QGraphicsPathItem):
         glow_grad.setColorAt(1.0, ge)
 
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QBrush(glow_grad), 11.0 if snapped else 8.0, Qt.SolidLine, Qt.RoundCap))
+        painter.setPen(
+            QPen(QBrush(glow_grad), 11.0 if snapped else 8.0, Qt.SolidLine, Qt.RoundCap)
+        )
         painter.drawPath(self._current_path)
 
-        # 2. Dark backing line
         painter.setPen(QPen(QColor(10, 11, 16, 175), 4.6, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(self._current_path)
 
-        # 3. Animated dashed energy thread
         core_grad = QLinearGradient(self._start, self._tip_pos)
         cs = _lerp_color(c_start, QColor("#ffffff"), 0.25 if snapped else 0.1, 240)
         ce = _lerp_color(c_end, QColor("#ffffff"), 0.35 if snapped else 0.2, 245)
@@ -291,7 +364,6 @@ class LiveDragWire(QGraphicsPathItem):
         painter.setPen(core_pen)
         painter.drawPath(self._current_path)
 
-        # 4. Tip bulb glow
         tip_r = 12.0 if snapped else 9.0
         tip_r += math.sin(self._pulse_phase) * 1.5
         radial = QRadialGradient(self._tip_pos, tip_r)
@@ -312,6 +384,383 @@ class LiveDragWire(QGraphicsPathItem):
         painter.restore()
 
 
+def _notify_scene_changed(item):
+    """Beri tahu MainWindow untuk jadwalkan autosave bila ada."""
+    scene = item.scene() if item is not None else None
+    if scene is None:
+        return
+    for view in scene.views():
+        win = view.window()
+        if hasattr(win, "_schedule_save"):
+            win._schedule_save()
+            break
+
+
+def _create_group_from_nodes(scene, nodes, title="Group"):
+    if not nodes or scene is None:
+        return None
+    frame = FrameItem(title=title, members=nodes)
+    scene.addItem(frame)
+    frame.fit_to_members()
+    scene.clearSelection()
+    frame.setSelected(True)
+    _notify_scene_changed(frame)
+    return frame
+
+
+def _align_nodes(nodes, mode):
+    if len(nodes) < 2:
+        return
+    rects = [n.mapToScene(n.card_rect()).boundingRect() for n in nodes]
+    if mode == "left":
+        target = min(r.left() for r in rects)
+        for n, r in zip(nodes, rects):
+            n.setX(n.x() + (target - r.left()))
+    elif mode == "right":
+        target = max(r.right() for r in rects)
+        for n, r in zip(nodes, rects):
+            n.setX(n.x() + (target - r.right()))
+    elif mode == "hcenter":
+        target = sum(r.center().x() for r in rects) / len(rects)
+        for n, r in zip(nodes, rects):
+            n.setX(n.x() + (target - r.center().x()))
+    elif mode == "top":
+        target = min(r.top() for r in rects)
+        for n, r in zip(nodes, rects):
+            n.setY(n.y() + (target - r.top()))
+    elif mode == "bottom":
+        target = max(r.bottom() for r in rects)
+        for n, r in zip(nodes, rects):
+            n.setY(n.y() + (target - r.bottom()))
+    elif mode == "vcenter":
+        target = sum(r.center().y() for r in rects) / len(rects)
+        for n, r in zip(nodes, rects):
+            n.setY(n.y() + (target - r.center().y()))
+    _notify_scene_changed(nodes[0])
+
+
+def _distribute_nodes(nodes, axis="h"):
+    if len(nodes) < 3:
+        return
+    if axis == "h":
+        ordered = sorted(nodes, key=lambda n: n.x())
+        first_x = ordered[0].x()
+        last_x = ordered[-1].x()
+        step = (last_x - first_x) / (len(ordered) - 1)
+        for i, n in enumerate(ordered):
+            n.setX(first_x + i * step)
+    else:
+        ordered = sorted(nodes, key=lambda n: n.y())
+        first_y = ordered[0].y()
+        last_y = ordered[-1].y()
+        step = (last_y - first_y) / (len(ordered) - 1)
+        for i, n in enumerate(ordered):
+            n.setY(first_y + i * step)
+    _notify_scene_changed(nodes[0])
+
+
+def _arrange_grid(nodes, gap=36):
+    if not nodes:
+        return
+    cols = max(2, math.ceil(math.sqrt(len(nodes))))
+    ordered = sorted(nodes, key=lambda n: (n.y(), n.x()))
+    start_x = min(n.x() for n in ordered)
+    start_y = min(n.y() for n in ordered)
+
+    col_x = start_x
+    row_y = start_y
+    row_max_h = 0
+
+    for idx, node in enumerate(ordered):
+        if idx > 0 and idx % cols == 0:
+            col_x = start_x
+            row_y += row_max_h + gap
+            row_max_h = 0
+        node.setPos(col_x, row_y)
+        col_x += node.node_width + gap
+        row_max_h = max(row_max_h, node.node_height)
+    _notify_scene_changed(nodes[0])
+
+
+def _connect_chain(scene, nodes):
+    if len(nodes) < 2 or scene is None:
+        return
+    ordered = sorted(nodes, key=lambda n: (n.x(), n.y()))
+    for a, b in zip(ordered, ordered[1:]):
+        exists = any(
+            (not e._cutting)
+            and (
+                (e.source is a and e.target is b)
+                or (e.source is b and e.target is a)
+            )
+            for e in a.edges
+        )
+        if not exists:
+            sp, tp = _auto_ports(a, b)
+            edge = ConnectionItem(a, b, source_port=sp, target_port=tp)
+            scene.addItem(edge)
+            edge.trigger_connect_animation()
+    _notify_scene_changed(ordered[0])
+
+
+class FrameItem(QGraphicsItem):
+    """Frame / Group container yang membungkus beberapa node dan bisa di-drag bersama."""
+
+    def __init__(self, frame_id=None, title="Group", members=None, accent_color=None):
+        super().__init__()
+        self.frame_id = frame_id or uuid.uuid4().hex[:10]
+        self.title = title
+        self.accent_color = accent_color
+        self.members = list(members or [])
+        self.collapsed = False
+
+        self.frame_width = 360.0
+        self.frame_height = 240.0
+        self._last_pos = QPointF()
+        self._moving_members = False
+
+        self.setFlags(
+            QGraphicsItem.ItemIsMovable
+            | QGraphicsItem.ItemIsSelectable
+            | QGraphicsItem.ItemSendsGeometryChanges
+        )
+        self.setZValue(-5)
+        self.setAcceptHoverEvents(True)
+
+        if self.members:
+            self.fit_to_members()
+
+    def accent_qcolor(self):
+        if self.accent_color:
+            return QColor(self.accent_color)
+        return QColor(ACCENTS["frame"])
+
+    def boundingRect(self):
+        return QRectF(0, 0, self.frame_width, self.frame_height).adjusted(-4, -4, 4, 4)
+
+    def shape(self):
+        path = QPainterPath()
+        if self.collapsed:
+            path.addRoundedRect(
+                QRectF(0, 0, self.frame_width, FRAME_HEADER_H),
+                FRAME_RADIUS,
+                FRAME_RADIUS,
+            )
+        else:
+            # Hanya header dan border tipis yang bisa di-grab agar isi di tengah mudah diseleksi
+            path.addRoundedRect(
+                QRectF(0, 0, self.frame_width, FRAME_HEADER_H + 4),
+                FRAME_RADIUS,
+                FRAME_RADIUS,
+            )
+            outer = QPainterPath()
+            outer.addRoundedRect(
+                QRectF(0, 0, self.frame_width, self.frame_height),
+                FRAME_RADIUS,
+                FRAME_RADIUS,
+            )
+            inner = QPainterPath()
+            inner.addRoundedRect(
+                QRectF(10, FRAME_HEADER_H + 4, max(10, self.frame_width - 20), max(10, self.frame_height - FRAME_HEADER_H - 14)),
+                8,
+                8,
+            )
+            path = path.united(outer.subtracted(inner))
+        return path
+
+    def fit_to_members(self):
+        valid = [m for m in self.members if m.scene() is not None or self.scene() is None]
+        self.members = valid
+        if not valid:
+            return
+        self.prepareGeometryChange()
+        min_x = min(m.pos().x() for m in valid) - FRAME_PAD
+        min_y = min(m.pos().y() for m in valid) - FRAME_PAD - FRAME_HEADER_H
+        max_x = max(m.pos().x() + m.node_width for m in valid) + FRAME_PAD
+        max_y = max(m.pos().y() + m.node_height for m in valid) + FRAME_PAD
+
+        self._moving_members = True
+        self.setPos(min_x, min_y)
+        self._last_pos = QPointF(min_x, min_y)
+        self._moving_members = False
+
+        self.frame_width = max(240.0, max_x - min_x)
+        self.frame_height = FRAME_HEADER_H if self.collapsed else max(160.0, max_y - min_y)
+        self.update()
+
+    def toggle_collapse(self):
+        self.collapsed = not self.collapsed
+        for m in self.members:
+            try:
+                m.setVisible(not self.collapsed)
+                for edge in m.edges:
+                    if self.collapsed:
+                        edge.setVisible(False)
+                    else:
+                        edge.setVisible(edge.source.isVisible() and edge.target.isVisible())
+            except RuntimeError:
+                pass
+        self.prepareGeometryChange()
+        if self.collapsed:
+            self._expanded_h = self.frame_height
+            self.frame_height = FRAME_HEADER_H
+        else:
+            self.frame_height = getattr(self, "_expanded_h", 260.0)
+            self.fit_to_members()
+        self.update()
+
+    def ungroup(self):
+        if self.collapsed:
+            self.toggle_collapse()
+        if self.scene() is not None:
+            self.scene().removeItem(self)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.ItemPositionChange and not self._moving_members:
+            self._last_pos = QPointF(self.pos())
+        elif change == QGraphicsItem.ItemPositionHasChanged and not self._moving_members:
+            delta = value - self._last_pos
+            self._last_pos = QPointF(value)
+            self._moving_members = True
+            for m in list(self.members):
+                try:
+                    m.setPos(m.pos() + delta)
+                except RuntimeError:
+                    self.members.remove(m)
+            self._moving_members = False
+        return super().itemChange(change, value)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.pos().y() <= FRAME_HEADER_H:
+            name, ok = QInputDialog.getText(
+                None, "Rename Group", "Group name:", text=self.title
+            )
+            if ok and name.strip():
+                self.title = name.strip()
+                self.update()
+                _notify_scene_changed(self)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu()
+        rename_act = menu.addAction("Rename Group")
+        fit_act = menu.addAction("Fit to Contents")
+        collapse_act = menu.addAction("Expand Group" if self.collapsed else "Collapse Group")
+
+        color_menu = menu.addMenu("Group Color")
+        color_actions = {}
+        for label, hex_col in ACCENT_PRESETS:
+            act = color_menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(self.accent_color == hex_col)
+            color_actions[act] = hex_col
+
+        menu.addSeparator()
+        ungroup_act = menu.addAction("Ungroup")
+        delete_all_act = menu.addAction("Delete Group & Contents")
+
+        chosen = menu.exec(event.screenPos())
+        if chosen is None:
+            return
+        if chosen == rename_act:
+            name, ok = QInputDialog.getText(
+                None, "Rename Group", "Group name:", text=self.title
+            )
+            if ok and name.strip():
+                self.title = name.strip()
+                self.update()
+                _notify_scene_changed(self)
+        elif chosen == fit_act:
+            self.fit_to_members()
+            _notify_scene_changed(self)
+        elif chosen == collapse_act:
+            self.toggle_collapse()
+        elif chosen in color_actions:
+            self.accent_color = color_actions[chosen]
+            self.update()
+            _notify_scene_changed(self)
+        elif chosen == ungroup_act:
+            self.ungroup()
+        elif chosen == delete_all_act:
+            scene = self.scene()
+            if scene is not None:
+                for m in list(self.members):
+                    for edge in list(m.edges):
+                        edge.cleanup()
+                        if edge.scene() is not None:
+                            scene.removeItem(edge)
+                    if m.scene() is not None:
+                        scene.removeItem(m)
+                scene.removeItem(self)
+
+    def paint(self, painter, option, widget=None):
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        accent = self.accent_qcolor()
+        rect = QRectF(0, 0, self.frame_width, self.frame_height)
+
+        bg = QColor(accent)
+        bg.setAlpha(18 if not self.isSelected() else 28)
+        border = QColor(accent)
+        border.setAlpha(140 if self.isSelected() else 85)
+
+        painter.setBrush(QBrush(bg))
+        painter.setPen(
+            QPen(
+                border,
+                1.6 if self.isSelected() else 1.1,
+                Qt.SolidLine if self.collapsed else Qt.DashLine,
+            )
+        )
+        painter.drawRoundedRect(rect, FRAME_RADIUS, FRAME_RADIUS)
+
+        # Header strip
+        header_rect = QRectF(0, 0, self.frame_width, FRAME_HEADER_H)
+        hdr_bg = QColor(accent)
+        hdr_bg.setAlpha(34)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, FRAME_RADIUS, FRAME_RADIUS)
+        painter.save()
+        painter.setClipPath(clip)
+        painter.fillRect(header_rect, hdr_bg)
+        painter.restore()
+
+        # Dot indicator + title + count badge
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(accent))
+        painter.drawEllipse(QPointF(16, FRAME_HEADER_H / 2), 4.0, 4.0)
+
+        title_font = QFont("Segoe UI", 9)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(QPen(QColor("#e8eaf2")))
+        painter.drawText(
+            QRectF(28, 0, max(60, self.frame_width - 96), FRAME_HEADER_H),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            self.title,
+        )
+
+        meta_font = QFont("Segoe UI", 8)
+        painter.setFont(meta_font)
+        painter.setPen(QPen(QColor("#9298ad")))
+        status_txt = f"{len(self.members)}  {'▸' if self.collapsed else '▾'}"
+        painter.drawText(
+            QRectF(self.frame_width - 66, 0, 54, FRAME_HEADER_H),
+            Qt.AlignRight | Qt.AlignVCenter,
+            status_txt,
+        )
+
+    def to_dict(self):
+        return {
+            "id": self.frame_id,
+            "title": self.title,
+            "accent_color": self.accent_color,
+            "collapsed": self.collapsed,
+            "members": [m.node_id for m in self.members if hasattr(m, "node_id")],
+        }
+
+
 class NodeItem(QGraphicsItem):
     def __init__(
         self,
@@ -320,6 +769,9 @@ class NodeItem(QGraphicsItem):
         title=None,
         body="",
         image_path=None,
+        tags=None,
+        accent_color=None,
+        locked=False,
     ):
         super().__init__()
 
@@ -327,9 +779,13 @@ class NodeItem(QGraphicsItem):
         self.kind = kind
         self.image_path = None
         self.edges = []
+        self.tags = list(tags or [])
+        self.accent_color = accent_color
+        self.locked = locked
 
         self._source_pixmap = None
         self._updating_geometry = False
+        self._highlighter = None
 
         # State interaksi port & animasi snap
         self._hovered_port = None
@@ -349,11 +805,10 @@ class NodeItem(QGraphicsItem):
         self.node_height = MIN_NODE_H
         self.body_y = 50
 
-        self.setFlags(
-            QGraphicsItem.ItemIsMovable
-            | QGraphicsItem.ItemIsSelectable
-            | QGraphicsItem.ItemSendsGeometryChanges
-        )
+        flags = QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges
+        if not self.locked:
+            flags |= QGraphicsItem.ItemIsMovable
+        self.setFlags(flags)
         self.setAcceptHoverEvents(True)
         self.setCacheMode(QGraphicsItem.NoCache)
 
@@ -366,18 +821,37 @@ class NodeItem(QGraphicsItem):
         title_font = QFont("Segoe UI", 10)
         title_font.setBold(True)
         self.title_item.setFont(title_font)
-        self.title_item.setPos(HEADER_PAD_X, 9)
+        self.title_item.setPos(HEADER_PAD_X + 12, 9)
         self.title_item.setTextInteractionFlags(Qt.TextEditorInteraction)
         self.title_item.document().setDefaultTextOption(wrap_option)
 
         # Body
         self.body_item = QGraphicsTextItem(self)
+        self._setup_body_style(kind, body, wrap_option)
+
+        if image_path:
+            self.set_image_path(image_path, update_geom=False)
+
+        self.title_item.document().contentsChanged.connect(self.update_geometry)
+        self.body_item.document().contentsChanged.connect(self.update_geometry)
+
+        self.update_geometry()
+
+    def _setup_body_style(self, kind, body, wrap_option=None):
+        if wrap_option is None:
+            wrap_option = QTextOption()
+            wrap_option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+
         self.body_item.setDefaultTextColor(
-            QColor("#c8c8d4") if kind != "code" else QColor("#d8d8e2")
+            QColor("#c8c8d4") if kind != "code" else QColor("#dbe1f0")
         )
         body_font = QFont("Consolas" if kind == "code" else "Segoe UI", 9)
         self.body_item.setFont(body_font)
         self.body_item.document().setDefaultTextOption(wrap_option)
+
+        if self._highlighter is not None:
+            self._highlighter.setDocument(None)
+            self._highlighter = None
 
         if kind == "image":
             self.body_item.setPlainText(body)
@@ -390,14 +864,42 @@ class NodeItem(QGraphicsItem):
             )
             self.body_item.setPlainText(body or default_body)
             self.body_item.setTextInteractionFlags(Qt.TextEditorInteraction)
+            if kind == "code":
+                self._highlighter = _CodeHighlighter(self.body_item.document())
 
-        if image_path:
-            self.set_image_path(image_path, update_geom=False)
+    def accent_qcolor(self):
+        if self.accent_color:
+            return QColor(self.accent_color)
+        return QColor(ACCENTS.get(self.kind, QColor("#c5c5d4")))
 
-        self.title_item.document().contentsChanged.connect(self.update_geometry)
-        self.body_item.document().contentsChanged.connect(self.update_geometry)
+    def set_locked(self, locked):
+        self.locked = bool(locked)
+        self.setFlag(QGraphicsItem.ItemIsMovable, not self.locked)
+        self.update()
+        _notify_scene_changed(self)
 
+    def set_accent_color(self, hex_color):
+        self.accent_color = hex_color
+        self.update()
+        for edge in list(self.edges):
+            edge.update()
+        _notify_scene_changed(self)
+
+    def set_tags(self, tags):
+        self.tags = [t.strip().lstrip("#") for t in tags if t.strip()]
         self.update_geometry()
+        _notify_scene_changed(self)
+
+    def convert_kind(self, new_kind):
+        if new_kind == self.kind or new_kind not in ("note", "code"):
+            return
+        self.kind = new_kind
+        current_body = self.body_item.toPlainText()
+        self._setup_body_style(new_kind, current_body)
+        self.update_geometry()
+        for edge in list(self.edges):
+            edge.update()
+        _notify_scene_changed(self)
 
     def card_rect(self):
         return QRectF(0, 0, self.node_width, self.node_height)
@@ -461,9 +963,8 @@ class NodeItem(QGraphicsItem):
         best_port = None
         best_dist = SNAP_PORT_DIST
 
-        # Prioritas 1: dekat dengan port kartu lain
         for item in scene.items():
-            if not isinstance(item, NodeItem) or item is self:
+            if not isinstance(item, NodeItem) or item is self or not item.isVisible():
                 continue
             for side in ("left", "right"):
                 p = item.port_scene_pos(side)
@@ -476,12 +977,13 @@ class NodeItem(QGraphicsItem):
         if best_node is not None:
             return best_node, best_port
 
-        # Prioritas 2: arahkan ke mana pun di atas kartu target, otomatis snap ke port terdekat
         for item in scene.items():
-            if not isinstance(item, NodeItem) or item is self:
+            if not isinstance(item, NodeItem) or item is self or not item.isVisible():
                 continue
             card_zone = item.mapToScene(
-                item.card_rect().adjusted(-SNAP_CARD_PAD, -SNAP_CARD_PAD, SNAP_CARD_PAD, SNAP_CARD_PAD)
+                item.card_rect().adjusted(
+                    -SNAP_CARD_PAD, -SNAP_CARD_PAD, SNAP_CARD_PAD, SNAP_CARD_PAD
+                )
             ).boundingRect()
             if card_zone.contains(scene_pos):
                 lp = item.port_scene_pos("left")
@@ -514,7 +1016,6 @@ class NodeItem(QGraphicsItem):
         if event.button() == Qt.LeftButton:
             hit_port = self._port_at(event.pos())
             if hit_port is not None and self.scene() is not None:
-                # Tarik benang langsung dari port (tanpa menggeser kartu)
                 self._drag_wire = LiveDragWire(self, hit_port, event.scenePos())
                 self.scene().addItem(self._drag_wire)
                 self.setCursor(Qt.CrossCursor)
@@ -551,7 +1052,6 @@ class NodeItem(QGraphicsItem):
             if snap_node is not None:
                 snap_node.set_snap_highlight(None)
 
-                # Hindari duplikasi kabel pada pasangan port yang persis sama
                 exists = any(
                     (not e._cutting)
                     and (
@@ -585,12 +1085,321 @@ class NodeItem(QGraphicsItem):
                     edge.trigger_connect_animation(release_tip)
                     self.trigger_port_flash(src_port)
                     snap_node.trigger_port_flash(snap_port)
+
+                    for view in self.scene().views():
+                        win = view.window()
+                        if hasattr(win, "connections") and edge not in win.connections:
+                            win.connections.append(edge)
+                            break
+                    _notify_scene_changed(self)
             else:
-                wire.start_cancel_recoil()
+                # Dilepas di ruang kosong -> tampilkan menu tambah node baru
+                self._spawn_connected_node_menu(
+                    wire, event.scenePos(), event.screenPos()
+                )
 
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def _spawn_connected_node_menu(self, wire, scene_pos, screen_pos):
+        scene = self.scene()
+        if scene is None:
+            wire.start_cancel_recoil()
+            return
+
+        menu = QMenu()
+        add_note_act = menu.addAction("Add Note Here")
+        add_code_act = menu.addAction("Add Code Here")
+        add_img_act = menu.addAction("Add Image Here...")
+        menu.addSeparator()
+        cancel_act = menu.addAction("Cancel")
+
+        chosen = menu.exec(screen_pos)
+        if chosen is None or chosen == cancel_act:
+            wire.start_cancel_recoil()
+            return
+
+        kind = (
+            "note"
+            if chosen == add_note_act
+            else ("code" if chosen == add_code_act else "image")
+        )
+
+        # Cari MainWindow (jika dijalankan dari aplikasi utama)
+        owner = None
+        for view in scene.views():
+            win = view.window()
+            if hasattr(win, "_new_node"):
+                owner = win
+                break
+
+        src_port = wire.source_port
+        target_port = "left" if src_port == "right" else "right"
+        release_tip = QPointF(wire._tip_pos)
+
+        # Posisikan port tujuan node baru tepat di titik lepas cursor
+        spawn_x = (
+            scene_pos.x()
+            if target_port == "left"
+            else scene_pos.x() - MIN_NODE_W
+        )
+        spawn_y = scene_pos.y() - 90.0
+
+        new_node = None
+        if kind == "image":
+            from PySide6.QtWidgets import QFileDialog
+            import shutil
+
+            path, _ = QFileDialog.getOpenFileName(
+                owner,
+                "Import Image",
+                "",
+                "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
+            )
+            if not path:
+                wire.start_cancel_recoil()
+                return
+
+            source = Path(path)
+            image_path = str(source.resolve())
+            if owner is not None and getattr(owner, "project_root", None) is not None:
+                asset_dir = owner.project_root / ".nexus" / "assets"
+                try:
+                    asset_dir.mkdir(parents=True, exist_ok=True)
+                    dest = asset_dir / f"{uuid.uuid4().hex[:8]}_{source.name}"
+                    shutil.copy2(source, dest)
+                    image_path = str(dest.resolve())
+                except OSError:
+                    pass
+
+            if owner is not None:
+                owner._record_undo_before_mutation()
+                new_node = owner._new_node(
+                    "image",
+                    title=source.stem,
+                    image_path=image_path,
+                    pos=(spawn_x, spawn_y),
+                )
+            else:
+                new_node = NodeItem(
+                    uuid.uuid4().hex[:10],
+                    kind="image",
+                    title=source.stem,
+                    image_path=image_path,
+                )
+                new_node.setPos(spawn_x, spawn_y)
+                scene.addItem(new_node)
+        else:
+            if owner is not None:
+                if getattr(owner, "document_path", None) is None:
+                    wire.start_cancel_recoil()
+                    return
+                owner._record_undo_before_mutation()
+                new_node = owner._new_node(kind, pos=(spawn_x, spawn_y))
+            else:
+                new_node = NodeItem(uuid.uuid4().hex[:10], kind=kind)
+                new_node.setPos(spawn_x, spawn_y)
+                scene.addItem(new_node)
+
+        # Hapus wire sementara lalu pasang koneksi permanen dengan animasi snap
+        scene.removeItem(wire)
+        edge = ConnectionItem(
+            self,
+            new_node,
+            source_port=src_port,
+            target_port=target_port,
+        )
+        scene.addItem(edge)
+        edge.trigger_connect_animation(release_tip)
+        self.trigger_port_flash(src_port)
+        new_node.trigger_port_flash(target_port)
+
+        if owner is not None and hasattr(owner, "connections"):
+            owner.connections.append(edge)
+            if hasattr(owner, "_sync_snapshot_baseline"):
+                owner._sync_snapshot_baseline()
+
+        scene.clearSelection()
+        new_node.setSelected(True)
+        _notify_scene_changed(new_node)
+
+
+    def contextMenuEvent(self, event):
+        scene = self.scene()
+        if scene is None:
+            return
+
+        if not self.isSelected():
+            scene.clearSelection()
+            self.setSelected(True)
+
+        selected_nodes = [
+            i for i in scene.selectedItems() if isinstance(i, NodeItem)
+        ]
+
+        menu = QMenu()
+
+        if len(selected_nodes) > 1:
+            # ---- MULTI-SELECT CONTEXT MENU ----
+            group_act = menu.addAction(f"Group {len(selected_nodes)} Nodes into Frame")
+            menu.addSeparator()
+
+            align_menu = menu.addMenu("Align")
+            align_actions = {
+                align_menu.addAction("Align Left"): "left",
+                align_menu.addAction("Align Center (H)"): "hcenter",
+                align_menu.addAction("Align Right"): "right",
+                align_menu.addAction("Align Top"): "top",
+                align_menu.addAction("Align Middle (V)"): "vcenter",
+                align_menu.addAction("Align Bottom"): "bottom",
+            }
+
+            dist_menu = menu.addMenu("Distribute / Arrange")
+            dist_h_act = dist_menu.addAction("Distribute Horizontally")
+            dist_v_act = dist_menu.addAction("Distribute Vertically")
+            grid_act = dist_menu.addAction("Auto-Arrange Grid")
+
+            chain_act = menu.addAction("Connect in Chain")
+
+            color_menu = menu.addMenu("Set Accent Color")
+            color_actions = {}
+            for label, hex_col in ACCENT_PRESETS:
+                color_actions[color_menu.addAction(label)] = hex_col
+
+            menu.addSeparator()
+            delete_act = menu.addAction(f"Delete {len(selected_nodes)} Nodes")
+
+            chosen = menu.exec(event.screenPos())
+            if chosen is None:
+                return
+            if chosen == group_act:
+                title, ok = QInputDialog.getText(
+                    None, "New Group", "Group name:", text="Group"
+                )
+                if ok:
+                    _create_group_from_nodes(
+                        scene, selected_nodes, title.strip() or "Group"
+                    )
+            elif chosen in align_actions:
+                _align_nodes(selected_nodes, align_actions[chosen])
+            elif chosen == dist_h_act:
+                _distribute_nodes(selected_nodes, "h")
+            elif chosen == dist_v_act:
+                _distribute_nodes(selected_nodes, "v")
+            elif chosen == grid_act:
+                _arrange_grid(selected_nodes)
+            elif chosen == chain_act:
+                _connect_chain(scene, selected_nodes)
+            elif chosen in color_actions:
+                for n in selected_nodes:
+                    n.set_accent_color(color_actions[chosen])
+            elif chosen == delete_act:
+                for n in selected_nodes:
+                    for edge in list(n.edges):
+                        edge.cleanup()
+                        if edge.scene() is not None:
+                            scene.removeItem(edge)
+                    if n.scene() is not None:
+                        scene.removeItem(n)
+                _notify_scene_changed(self)
+            return
+
+        # ---- SINGLE NODE CONTEXT MENU ----
+        dup_act = menu.addAction("Duplicate")
+        tag_act = menu.addAction("Edit Tags...")
+        lock_act = menu.addAction("Unlock Position" if self.locked else "Lock Position")
+
+        color_menu = menu.addMenu("Accent Color")
+        color_actions = {}
+        for label, hex_col in ACCENT_PRESETS:
+            act = color_menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(self.accent_color == hex_col)
+            color_actions[act] = hex_col
+
+        layer_menu = menu.addMenu("Layer Order")
+        front_act = layer_menu.addAction("Bring to Front")
+        back_act = layer_menu.addAction("Send to Back")
+
+        menu.addSeparator()
+        copy_act = None
+        convert_act = None
+        if self.kind == "note":
+            copy_act = menu.addAction("Copy Text")
+            convert_act = menu.addAction("Convert to Code Node")
+        elif self.kind == "code":
+            copy_act = menu.addAction("Copy Code")
+            convert_act = menu.addAction("Convert to Note Node")
+        elif self.kind == "image" and self._source_pixmap is not None:
+            copy_act = menu.addAction("Copy Image")
+
+        group_single_act = menu.addAction("Wrap in Group Frame")
+        menu.addSeparator()
+        delete_act = menu.addAction("Delete")
+
+        chosen = menu.exec(event.screenPos())
+        if chosen is None:
+            return
+        if chosen == dup_act:
+            clone = NodeItem(
+                uuid.uuid4().hex[:10],
+                kind=self.kind,
+                title=f"{self.title_item.toPlainText()} (copy)",
+                body=self.body_item.toPlainText(),
+                image_path=self.image_path,
+                tags=list(self.tags),
+                accent_color=self.accent_color,
+                locked=False,
+            )
+            clone.setPos(self.x() + 34, self.y() + 34)
+            scene.addItem(clone)
+            scene.clearSelection()
+            clone.setSelected(True)
+            _notify_scene_changed(self)
+        elif chosen == tag_act:
+            current = ", ".join(self.tags)
+            text, ok = QInputDialog.getText(
+                None,
+                "Edit Tags",
+                "Comma-separated tags (e.g. ui, idea, wip):",
+                text=current,
+            )
+            if ok:
+                self.set_tags(text.split(","))
+        elif chosen == lock_act:
+            self.set_locked(not self.locked)
+        elif chosen in color_actions:
+            self.set_accent_color(color_actions[chosen])
+        elif chosen == front_act:
+            max_z = max(
+                (i.zValue() for i in scene.items() if isinstance(i, NodeItem)),
+                default=0,
+            )
+            self.setZValue(max_z + 1)
+        elif chosen == back_act:
+            self.setZValue(0)
+        elif chosen == copy_act:
+            cb = QApplication.clipboard()
+            if self.kind == "image" and self._source_pixmap is not None:
+                cb.setPixmap(self._source_pixmap)
+            else:
+                cb.setText(self.body_item.toPlainText())
+        elif chosen == convert_act:
+            self.convert_kind("code" if self.kind == "note" else "note")
+        elif chosen == group_single_act:
+            title, ok = QInputDialog.getText(
+                None, "New Group", "Group name:", text="Group"
+            )
+            if ok:
+                _create_group_from_nodes(scene, [self], title.strip() or "Group")
+        elif chosen == delete_act:
+            for edge in list(self.edges):
+                edge.cleanup()
+                if edge.scene() is not None:
+                    scene.removeItem(edge)
+            scene.removeItem(self)
+            _notify_scene_changed(self)
 
     def set_image_path(self, image_path, update_geom=True):
         self.image_path = image_path
@@ -604,7 +1413,6 @@ class NodeItem(QGraphicsItem):
             self.update_geometry()
 
     def boundingRect(self):
-        # Margin cukup untuk outline seleksi, socket port, dan efek glow snap
         return self.card_rect().adjusted(-PORT_MARGIN, -14, PORT_MARGIN, 14)
 
     def shape(self):
@@ -624,7 +1432,7 @@ class NodeItem(QGraphicsItem):
             self.prepareGeometryChange()
 
             self.title_item.setTextWidth(-1)
-            title_ideal_w = self.title_item.document().idealWidth() + 58
+            title_ideal_w = self.title_item.document().idealWidth() + 78
 
             if self.kind != "image":
                 self.body_item.setTextWidth(-1)
@@ -637,26 +1445,27 @@ class NodeItem(QGraphicsItem):
 
             inner_w = self.node_width - (HEADER_PAD_X * 2)
 
-            self.title_item.setTextWidth(max(80, inner_w - 50))
+            self.title_item.setTextWidth(max(80, inner_w - 68))
             title_height = self.title_item.boundingRect().height()
 
             self.body_y = max(46, 12 + title_height + 10)
             self.body_item.setPos(HEADER_PAD_X, self.body_y)
             self.body_item.setTextWidth(inner_w)
 
+            tag_space = TAG_ROW_H if self.tags else 0
+
             if self.kind == "image":
-                img_h = 210
+                img_h = 200
                 if self._source_pixmap and not self._source_pixmap.isNull():
-                    aspect = (
-                        self._source_pixmap.height()
-                        / max(1, self._source_pixmap.width())
+                    aspect = self._source_pixmap.height() / max(
+                        1, self._source_pixmap.width()
                     )
-                    img_h = max(140, min(460, inner_w * aspect))
-                desired_h = self.body_y + img_h + 14
+                    img_h = max(130, min(440, inner_w * aspect))
+                desired_h = self.body_y + img_h + IMG_META_H + tag_space + 12
             else:
                 body_h = self.body_item.boundingRect().height()
                 content_h = max(BODY_MIN_H, body_h + 16)
-                desired_h = self.body_y + content_h + 12
+                desired_h = self.body_y + content_h + tag_space + 12
 
             self.node_height = max(MIN_NODE_H, min(MAX_NODE_H, desired_h))
 
@@ -672,32 +1481,32 @@ class NodeItem(QGraphicsItem):
         header_h = self.body_y - 6
 
         if self.kind == "note":
-            fill = QColor("#16161b")
-            header_fill = QColor("#1d1d24")
+            fill = QColor("#15161c")
+            header_fill = QColor("#1b1c24")
             badge_text = "NOTE"
         elif self.kind == "code":
-            fill = QColor("#14171d")
-            header_fill = QColor("#1a1f28")
+            fill = QColor("#111319")
+            header_fill = QColor("#181c26")
             badge_text = "CODE"
         else:
-            fill = QColor("#17151c")
-            header_fill = QColor("#201c26")
+            fill = QColor("#16141c")
+            header_fill = QColor("#1f1b26")
             badge_text = "IMG"
 
-        accent = QColor(ACCENTS.get(self.kind, QColor("#c5c5d4")))
+        accent = self.accent_qcolor()
 
         is_snap_target = self._snap_port is not None
         if is_snap_target:
             border_color = _lerp_color(accent, QColor("#ffffff"), 0.35)
             border_width = 1.9
         elif self.isSelected():
-            border_color = QColor("#e2e2ec")
+            border_color = _lerp_color(QColor("#e2e2ec"), accent, 0.28)
             border_width = 1.6
         else:
-            border_color = QColor("#2b2c36")
+            border_color = QColor("#292b36")
             border_width = 1.0
 
-        # Card body
+        # Card body & header
         clip_path = QPainterPath()
         clip_path.addRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
 
@@ -707,29 +1516,51 @@ class NodeItem(QGraphicsItem):
         painter.fillRect(QRectF(0, 0, self.node_width, header_h), header_fill)
 
         # Hairline divider under header
-        painter.setPen(QPen(QColor("#262732"), 1))
+        painter.setPen(QPen(QColor("#242632"), 1))
         painter.drawLine(0, int(header_h), int(self.node_width), int(header_h))
         painter.restore()
 
-        # Type badge (top-right)
+        # Accent status dot (header left)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(accent))
+        painter.drawEllipse(QPointF(HEADER_PAD_X + 2, header_h / 2.0), 3.2, 3.2)
+
+        # Type badge pill (header right)
         badge_font = QFont("Segoe UI", 7)
         badge_font.setBold(True)
-        badge_font.setLetterSpacing(QFont.AbsoluteSpacing, 0.8)
+        badge_font.setLetterSpacing(QFont.AbsoluteSpacing, 0.7)
         painter.setFont(badge_font)
-        painter.setPen(QPen(accent))
-        badge_rect = QRectF(self.node_width - 54, 11, 42, 16)
-        painter.drawText(badge_rect, Qt.AlignRight | Qt.AlignVCenter, badge_text)
 
-        # Image preview
-        if self.kind == "image" and self._source_pixmap is not None:
-            pm = self._source_pixmap
-            if not pm.isNull():
-                target = QRectF(
-                    HEADER_PAD_X,
-                    self.body_y,
-                    self.node_width - (HEADER_PAD_X * 2),
-                    max(20, self.node_height - self.body_y - 14),
-                )
+        pill_text = f"LOCK · {badge_text}" if self.locked else badge_text
+        pill_w = 68 if self.locked else 42
+        pill_rect = QRectF(
+            self.node_width - pill_w - 10,
+            (header_h - 17) / 2.0,
+            pill_w,
+            17,
+        )
+        pill_bg = QColor(accent)
+        pill_bg.setAlpha(28)
+        painter.setBrush(QBrush(pill_bg))
+        painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 80), 0.8))
+        painter.drawRoundedRect(pill_rect, 5, 5)
+        painter.setPen(QPen(_lerp_color(accent, QColor("#ffffff"), 0.2)))
+        painter.drawText(pill_rect, Qt.AlignCenter, pill_text)
+
+        # Image preview + metadata bar
+        if self.kind == "image":
+            tag_space = TAG_ROW_H if self.tags else 0
+            target_h = max(
+                20, self.node_height - self.body_y - IMG_META_H - tag_space - 10
+            )
+            target = QRectF(
+                HEADER_PAD_X,
+                self.body_y,
+                self.node_width - (HEADER_PAD_X * 2),
+                target_h,
+            )
+            if self._source_pixmap is not None and not self._source_pixmap.isNull():
+                pm = self._source_pixmap
                 src_w, src_h = pm.width(), pm.height()
                 scale = min(
                     target.width() / max(1, src_w),
@@ -744,10 +1575,52 @@ class NodeItem(QGraphicsItem):
                 painter.save()
                 painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
                 img_clip = QPainterPath()
-                img_clip.addRoundedRect(draw_rect, 6, 6)
+                img_clip.addRoundedRect(draw_rect, 7, 7)
                 painter.setClipPath(img_clip)
                 painter.drawPixmap(draw_rect, pm, QRectF(0, 0, src_w, src_h))
                 painter.restore()
+
+                # Metadata bar
+                meta_font = QFont("Segoe UI", 8)
+                painter.setFont(meta_font)
+                painter.setPen(QPen(QColor("#7e839a")))
+                fname = Path(self.image_path).name if self.image_path else "image"
+                meta_y = target.bottom() + 4
+                painter.drawText(
+                    QRectF(HEADER_PAD_X, meta_y, target.width() - 80, 18),
+                    Qt.AlignLeft | Qt.AlignVCenter,
+                    fname,
+                )
+                painter.drawText(
+                    QRectF(self.node_width - HEADER_PAD_X - 78, meta_y, 78, 18),
+                    Qt.AlignRight | Qt.AlignVCenter,
+                    f"{src_w}×{src_h}",
+                )
+
+        # Tag pills (bottom row)
+        if self.tags:
+            tag_font = QFont("Segoe UI", 7)
+            tag_font.setBold(True)
+            painter.setFont(tag_font)
+            fm = painter.fontMetrics()
+            tx = HEADER_PAD_X
+            ty = self.node_height - TAG_ROW_H + 2
+            for tag in self.tags:
+                label = f"#{tag}"
+                tw = fm.horizontalAdvance(label) + 14
+                if tx + tw > self.node_width - HEADER_PAD_X:
+                    break
+                t_rect = QRectF(tx, ty, tw, 18)
+                t_bg = QColor(accent)
+                t_bg.setAlpha(24)
+                painter.setBrush(QBrush(t_bg))
+                painter.setPen(
+                    QPen(QColor(accent.red(), accent.green(), accent.blue(), 70), 0.8)
+                )
+                painter.drawRoundedRect(t_rect, 9, 9)
+                painter.setPen(QPen(_lerp_color(accent, QColor("#ffffff"), 0.3)))
+                painter.drawText(t_rect, Qt.AlignCenter, label)
+                tx += tw + 6
 
         # Outer border
         painter.setBrush(Qt.NoBrush)
@@ -765,14 +1638,14 @@ class NodeItem(QGraphicsItem):
                 CARD_RADIUS + 3,
             )
         elif self.isSelected():
-            painter.setPen(QPen(QColor(220, 220, 235, 58), 3.0))
+            painter.setPen(QPen(QColor(220, 220, 235, 52), 3.0))
             painter.drawRoundedRect(
                 rect.adjusted(-3, -3, 3, 3),
                 CARD_RADIUS + 3,
                 CARD_RADIUS + 3,
             )
 
-        # Port socket handles di sisi kiri & kanan card
+        # Port socket handles
         for side in ("left", "right"):
             p = self.port_local_pos(side)
             hovered = self._hovered_port == side
@@ -780,7 +1653,6 @@ class NodeItem(QGraphicsItem):
             connected = self.has_port_connection(side)
             flash = self._port_flash[side]
 
-            # Expanding ripple saat baru terkoneksi
             if flash > 0.0:
                 prog = 1.0 - flash
                 ring_r = 7.0 + prog * 19.0
@@ -789,7 +1661,6 @@ class NodeItem(QGraphicsItem):
                 painter.setPen(QPen(ring_col, 2.2 * flash + 0.6))
                 painter.drawEllipse(p, ring_r, ring_r)
 
-            # Halo saat hover atau magnetic snap
             if snapped:
                 pulse_r = 12.0 + math.sin(self._snap_pulse) * 2.5
                 halo = QColor(accent)
@@ -807,17 +1678,21 @@ class NodeItem(QGraphicsItem):
                 painter.setBrush(QBrush(halo))
                 painter.drawEllipse(p, 11.5, 11.5)
 
-            # Socket body
             r = 6.2 if (hovered or snapped) else (5.2 if connected else 4.6)
-            ring_color = _lerp_color(accent, QColor("#ffffff"), 0.35 if (hovered or snapped) else 0.0)
-            painter.setPen(QPen(ring_color, 1.8 if (hovered or snapped or connected) else 1.4))
+            ring_color = _lerp_color(
+                accent, QColor("#ffffff"), 0.35 if (hovered or snapped) else 0.0
+            )
+            painter.setPen(
+                QPen(ring_color, 1.8 if (hovered or snapped or connected) else 1.4)
+            )
             painter.setBrush(QBrush(QColor("#111218")))
             painter.drawEllipse(p, r, r)
 
-            # Inner dot jika sudah terhubung / hover / snap
             if connected or hovered or snapped:
                 inner_r = r * 0.52
-                inner_col = _lerp_color(accent, QColor("#ffffff"), 0.4 if snapped else 0.15)
+                inner_col = _lerp_color(
+                    accent, QColor("#ffffff"), 0.4 if snapped else 0.15
+                )
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QBrush(inner_col))
                 painter.drawEllipse(p, inner_r, inner_r)
@@ -841,6 +1716,9 @@ class NodeItem(QGraphicsItem):
             "x": self.pos().x(),
             "y": self.pos().y(),
             "image_path": self.image_path,
+            "tags": list(self.tags),
+            "accent_color": self.accent_color,
+            "locked": self.locked,
         }
 
 
@@ -868,14 +1746,12 @@ class ConnectionItem(QGraphicsPathItem):
         self._grab_t = 0.5
         self._grab_scene_pos = QPointF()
 
-        # Fisika pegas 2D untuk kurva tengah (tarik-tarik / inertia / twang)
         self._spring_pos = QPointF(0.0, 0.0)
         self._spring_vel = QPointF(0.0, 0.0)
 
-        # Animasi aliran & konek
         self._pulse_t = 0.0
-        self._connect_ripple = 1.0  # 1.0 = selesai
-        self._surge_t = 1.0         # 1.0 = selesai
+        self._connect_ripple = 1.0
+        self._surge_t = 1.0
         self._flash = 0.0
 
         self._start = source.port_scene_pos(self.source_port)
@@ -915,10 +1791,9 @@ class ConnectionItem(QGraphicsPathItem):
         )
 
     def _accent_for(self, node):
-        return QColor(ACCENTS.get(node.kind, QColor("#c5c5d4")))
+        return node.accent_qcolor()
 
     def trigger_connect_animation(self, release_tip=None):
-        """Mainkan animasi snap: surge cepat, kilatan, ripple, dan getar pegas."""
         self._connect_ripple = 0.0
         self._surge_t = 0.0
         self._flash = 1.0
@@ -928,7 +1803,6 @@ class ConnectionItem(QGraphicsPathItem):
         dist = max(1.0, math.hypot(dx, dy))
         nx, ny = -dy / dist, dx / dist
 
-        # Twang tegak lurus arah koneksi agar terlihat memantul hidup
         kick = 260.0
         self._spring_vel = QPointF(nx * kick, ny * kick)
         if release_tip is not None:
@@ -941,7 +1815,6 @@ class ConnectionItem(QGraphicsPathItem):
         self.update()
 
     def cut_and_remove(self, cut_scene_pos=None):
-        """Animasi putus benang sebelum dihapus dari scene."""
         if self._cutting:
             return
         self._cutting = True
@@ -990,7 +1863,6 @@ class ConnectionItem(QGraphicsPathItem):
         dey = new_end.y() - self._prev_end.y()
 
         if abs(dsx) + abs(dsy) + abs(dex) + abs(dey) > 0.05:
-            # Efek inertia: bagian tengah kabel tertinggal sejenak saat kartu digeser
             avg_dx = (dsx + dex) * 0.5
             avg_dy = (dsy + dey) * 0.5
             sx = max(-170.0, min(170.0, self._spring_pos.x() - avg_dx * 0.42))
@@ -1027,7 +1899,6 @@ class ConnectionItem(QGraphicsPathItem):
         base.cubicTo(bc1, bc2, e)
         self._base_path = base
 
-        # Kompensasi beban cubic bezier agar titik tarik tepat di bawah cursor
         t = max(0.15, min(0.85, self._grab_t))
         denom = max(0.42, 3.0 * (1.0 - t) * t)
         scale = min(1.85, 1.0 / denom)
@@ -1055,7 +1926,6 @@ class ConnectionItem(QGraphicsPathItem):
             self.update()
             return
 
-        # Kecepatan aliran energi naik saat aktif / ditarik
         tension = min(1.0, math.hypot(self._spring_pos.x(), self._spring_pos.y()) / 150.0)
         speed = 0.22 + (0.42 if self._is_active() else 0.0) + tension * 0.65
         self._pulse_t = (self._pulse_t + dt * speed) % 1.0
@@ -1073,7 +1943,6 @@ class ConnectionItem(QGraphicsPathItem):
             vx, vy = self._spring_vel.x(), self._spring_vel.y()
 
             if abs(ox) > 0.06 or abs(oy) > 0.06 or abs(vx) > 0.2 or abs(vy) > 0.2:
-                # Harmonic oscillator: membal 3-4 kali lalu tenang
                 k = 190.0
                 c = 9.5
                 ax = -k * ox - c * vx
@@ -1113,7 +1982,6 @@ class ConnectionItem(QGraphicsPathItem):
         self._hovered = True
         self.setCursor(Qt.OpenHandCursor)
 
-        # Senggolan halus seperti menyentuh senar saat cursor lewat
         if not self._dragging and not self._current_path.isEmpty():
             t = self._closest_t(event.scenePos(), self._current_path)
             p = self._current_path.pointAtPercent(t)
@@ -1180,7 +2048,6 @@ class ConnectionItem(QGraphicsPathItem):
         raw_dy = cursor_scene_pos.y() - anchor.y()
         dist = math.hypot(raw_dx, raw_dy)
 
-        # Tahanan elastis halus (rubber band feel)
         if dist > 1e-4:
             max_stretch = 240.0
             eff = max_stretch * math.tanh(dist / max_stretch)
@@ -1218,8 +2085,15 @@ class ConnectionItem(QGraphicsPathItem):
             if t1 <= t0:
                 continue
             fade = (1.0 - (i - 1) / steps) ** 1.7
-            seg_col = _lerp_color(color, QColor("#ffffff"), fade * 0.45, int(fade * 175 * intensity))
-            pen = QPen(seg_col, (1.4 + fade * 2.2) * max(0.85, intensity * 0.85), Qt.SolidLine, Qt.RoundCap)
+            seg_col = _lerp_color(
+                color, QColor("#ffffff"), fade * 0.45, int(fade * 175 * intensity)
+            )
+            pen = QPen(
+                seg_col,
+                (1.4 + fade * 2.2) * max(0.85, intensity * 0.85),
+                Qt.SolidLine,
+                Qt.RoundCap,
+            )
             painter.setPen(pen)
             painter.drawLine(path.pointAtPercent(t0), path.pointAtPercent(t1))
 
@@ -1252,7 +2126,6 @@ class ConnectionItem(QGraphicsPathItem):
         painter.setRenderHint(QPainter.Antialiasing, True)
 
         if self._cutting:
-            # Animasi putus & percikan kecil di titik potong
             fade = max(0.0, 1.0 - self._cut_progress)
             painter.setOpacity(fade)
 
@@ -1260,7 +2133,9 @@ class ConnectionItem(QGraphicsPathItem):
             grad.setColorAt(0.0, _lerp_color(c_start, QColor("#ffffff"), 0.5, 220))
             grad.setColorAt(1.0, _lerp_color(c_end, QColor("#ffffff"), 0.5, 220))
             painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(QBrush(grad), 2.4 * fade + 0.5, Qt.DashLine, Qt.RoundCap))
+            painter.setPen(
+                QPen(QBrush(grad), 2.4 * fade + 0.5, Qt.DashLine, Qt.RoundCap)
+            )
             painter.drawPath(path)
 
             spark_r = 6.0 + self._cut_progress * 30.0
@@ -1273,7 +2148,6 @@ class ConnectionItem(QGraphicsPathItem):
         tension = min(1.0, math.hypot(self._spring_pos.x(), self._spring_pos.y()) / 150.0)
         hot = max(tension, self._flash)
 
-        # 1. Outer ambient glow
         glow_grad = QLinearGradient(self._start, self._end)
         g_alpha = int(min(185, (32 if not active else 82) + hot * 85))
         gs = _lerp_color(c_start, QColor("#ffffff"), hot * 0.25, g_alpha)
@@ -1292,11 +2166,16 @@ class ConnectionItem(QGraphicsPathItem):
         )
         painter.drawPath(path)
 
-        # 2. Dark casing agar kabel yang bersilangan tetap tegas berdimensi
-        painter.setPen(QPen(QColor(10, 10, 15, 195), (3.8 if not active else 4.8) + hot * 1.2, Qt.SolidLine, Qt.RoundCap))
+        painter.setPen(
+            QPen(
+                QColor(10, 10, 15, 195),
+                (3.8 if not active else 4.8) + hot * 1.2,
+                Qt.SolidLine,
+                Qt.RoundCap,
+            )
+        )
         painter.drawPath(path)
 
-        # 3. Main gradient core curve
         line_grad = QLinearGradient(self._start, self._end)
         l_alpha = int(min(255, (148 if not active else 232) + hot * 25))
         ls = _lerp_color(c_start, QColor("#ffffff"), hot * 0.48, l_alpha)
@@ -1314,19 +2193,18 @@ class ConnectionItem(QGraphicsPathItem):
         )
         painter.drawPath(path)
 
-        # 4. Dua butir energi mengalir pelan di sepanjang benang
         for offset in (0.0, 0.5):
             t = (self._pulse_t + offset) % 1.0
             col = _lerp_color(c_start, c_end, t)
             strength = 0.58 + (0.42 if active else 0.0) + tension * 0.4
             self._draw_comet(painter, path, t, col, intensity=strength, tail_len=0.14, steps=6)
 
-        # 5. Kilatan surge cepat tepat saat baru terhubung
         if self._surge_t < 1.0:
             col = _lerp_color(c_start, c_end, self._surge_t)
-            self._draw_comet(painter, path, self._surge_t, col, intensity=1.7, tail_len=0.28, steps=10)
+            self._draw_comet(
+                painter, path, self._surge_t, col, intensity=1.7, tail_len=0.28, steps=10
+            )
 
-        # 6. Cincin pegangan kecil saat user aktif menarik benang
         if self._dragging:
             grab_pt = path.pointAtPercent(self._grab_t)
             ring_col = _lerp_color(c_start, c_end, self._grab_t)
@@ -1334,7 +2212,6 @@ class ConnectionItem(QGraphicsPathItem):
             painter.setBrush(QBrush(QColor(15, 16, 22, 220)))
             painter.drawEllipse(grab_pt, 6.5, 6.5)
 
-        # 7. Shockwave ripple di ujung tujuan saat baru tersambung
         if self._connect_ripple < 1.0:
             fade = 1.0 - self._connect_ripple
             r = 8.0 + self._connect_ripple * 34.0
@@ -1355,7 +2232,7 @@ class ConnectionItem(QGraphicsPathItem):
 
 
 class NodeView(QGraphicsView):
-    """Canvas dark dot-grid ala Blender dengan zoom, pan, dan tombol Delete."""
+    """Canvas dark dot-grid ala Blender untuk testing standalone items.py."""
 
     def __init__(self, scene):
         super().__init__(scene)
@@ -1371,8 +2248,8 @@ class NodeView(QGraphicsView):
         self._pan_start = QPointF()
 
         self._hint = QLabel(
-            "Tarik titik di sisi card untuk konek  •  Tarik benang untuk mainkan  •  "
-            "Klik kanan benang untuk putus  •  Scroll zoom  •  Middle-drag pan",
+            "Klik kanan kartu untuk menu (Group / Align / Tag / Color)  •  "
+            "Tarik titik samping untuk konek  •  Klik kanan benang untuk putus",
             self,
         )
         self._hint.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -1476,9 +2353,21 @@ if __name__ == "__main__":
     scene = QGraphicsScene()
     scene.setSceneRect(-1200, -800, 2400, 1600)
 
-    n1 = NodeItem(1, kind="note", title="Ide Awal", body="Tarik titik di sisi kanan atau kiri kartu ini untuk nyambungin ke kartu lain!")
-    n2 = NodeItem(2, kind="code", title="Engine", body="def connect(a, b):\n    return snap_with_spring(a, b)")
-    n3 = NodeItem(3, kind="image", title="Referensi")
+    n1 = NodeItem(
+        "n1",
+        kind="note",
+        title="Ide Awal",
+        body="Blok beberapa kartu lalu klik kanan untuk Group, Align, atau Arrange Grid.",
+        tags=["architecture", "wip"],
+    )
+    n2 = NodeItem(
+        "n2",
+        kind="code",
+        title="engine.py",
+        body="def connect(a, b):\n    # spring snap\n    return snap_with_spring(a, b)",
+        tags=["python"],
+    )
+    n3 = NodeItem("n3", kind="image", title="Referensi")
 
     n1.setPos(-280, -30)
     n2.setPos(130, -140)

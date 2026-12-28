@@ -1,13 +1,23 @@
 import math
-
+import uuid
 from pathlib import Path
+
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsTextItem,
     QGraphicsView,
+    QInputDialog,
+    QMenu,
+)
+
+from canvas.items import (
+    ConnectionItem,
+    FrameItem,
+    NodeItem,
+    _create_group_from_nodes,
+    _notify_scene_changed,
 )
 
 
@@ -31,7 +41,11 @@ class CanvasView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorUnderMouse)
 
-        self.setBackgroundBrush(QBrush(QColor("#0d0d0f")))
+        self.setBackgroundBrush(QBrush(QColor("#0b0b0e")))
+
+        # Grid options (siap disambungkan ke menu Settings nanti)
+        self.grid_style = "dots"  # "dots" | "lines" | "none"
+        self.grid_size = 28
 
         self._panning = False
         self._last_mouse = None
@@ -41,7 +55,6 @@ class CanvasView(QGraphicsView):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setDragMode(QGraphicsView.RubberBandDrag)
         self.setAcceptDrops(True)
-
 
     # ==================================================
     # DRAG & DROP FILE DARI FOLDER / EXPLORER KE CANVAS
@@ -77,27 +90,60 @@ class CanvasView(QGraphicsView):
             return
         super().dropEvent(event)
 
+    # ==================================================
+    # BACKGROUND GRID
+    # ==================================================
 
     def drawBackground(self, painter, rect):
-        super().drawBackground(painter, rect)
+        painter.fillRect(rect, QColor("#0b0b0e"))
 
-        # Skip grid dots when zoomed far out to keep panning smooth
-        if self.transform().m11() < 0.45:
+        if self.grid_style == "none":
             return
 
-        grid_size = 28
-        left = int(math.floor(rect.left() / grid_size)) * grid_size
-        top = int(math.floor(rect.top() / grid_size)) * grid_size
+        scale = max(0.01, self.transform().m11())
+        if scale < 0.35:
+            return
 
-        painter.setPen(QPen(QColor("#23232a"), 1.6))
+        step = self.grid_size
+        while step * scale < 16:
+            step *= 2
 
-        x = left
-        while x <= rect.right():
-            y = top
-            while y <= rect.bottom():
-                painter.drawPoint(x, y)
-                y += grid_size
-            x += grid_size
+        left = int(math.floor(rect.left() / step)) * step
+        top = int(math.floor(rect.top() / step)) * step
+        right = int(math.ceil(rect.right()))
+        bottom = int(math.ceil(rect.bottom()))
+
+        painter.save()
+        if self.grid_style == "lines":
+            minor_pen = QPen(QColor("#171922"), 1.0 / scale)
+            major_pen = QPen(QColor("#232634"), 1.2 / scale)
+            major_step = step * 4
+
+            for x in range(left, right + step, step):
+                painter.setPen(major_pen if (x % major_step == 0) else minor_pen)
+                painter.drawLine(x, top, x, bottom)
+            for y in range(top, bottom + step, step):
+                painter.setPen(major_pen if (y % major_step == 0) else minor_pen)
+                painter.drawLine(left, y, right, y)
+        else:
+            minor_pen = QPen(QColor("#20222d"), 1.6 / scale if scale < 1.0 else 1.8)
+            major_pen = QPen(QColor("#313445"), 2.3 / scale if scale < 1.0 else 2.5)
+            major_step = step * 4
+
+            for x in range(left, right + step, step):
+                is_major_x = (x % major_step) == 0
+                for y in range(top, bottom + step, step):
+                    is_major = is_major_x and ((y % major_step) == 0)
+                    painter.setPen(major_pen if is_major else minor_pen)
+                    painter.drawPoint(x, y)
+        painter.restore()
+
+    # ==================================================
+    # HELPERS
+    # ==================================================
+
+    def _owner(self):
+        return self._main_window or self.window()
 
     def center_on_items(self):
         if self.scene() is None:
@@ -132,6 +178,117 @@ class CanvasView(QGraphicsView):
         else:
             self.viewport().setCursor(Qt.CrossCursor)
 
+    def _spawn_node_at(self, kind, scene_pos):
+        owner = self._owner()
+        if owner is not None and hasattr(owner, "_new_node"):
+            if getattr(owner, "document_path", None) is None:
+                return
+            if hasattr(owner, "_record_undo_before_mutation"):
+                owner._record_undo_before_mutation()
+            owner._new_node(kind, pos=(scene_pos.x() - 135, scene_pos.y() - 90))
+            if hasattr(owner, "_sync_snapshot_baseline"):
+                owner._sync_snapshot_baseline()
+        elif self.scene() is not None:
+            node = NodeItem(uuid.uuid4().hex[:10], kind=kind)
+            node.setPos(scene_pos.x() - 135, scene_pos.y() - 90)
+            self.scene().addItem(node)
+
+    def _duplicate_selected_nodes(self):
+        scene = self.scene()
+        if scene is None:
+            return
+        selected_nodes = [
+            item for item in scene.selectedItems() if isinstance(item, NodeItem)
+        ]
+        if not selected_nodes:
+            return
+
+        owner = self._owner()
+        if owner is not None and hasattr(owner, "_record_undo_before_mutation"):
+            owner._record_undo_before_mutation()
+
+        scene.clearSelection()
+        for node in selected_nodes:
+            pos = (node.x() + 34, node.y() + 34)
+            if owner is not None and hasattr(owner, "_new_node"):
+                clone = owner._new_node(
+                    kind=node.kind,
+                    title=f"{node.title_item.toPlainText()} (copy)",
+                    body=node.body_item.toPlainText(),
+                    image_path=node.image_path,
+                    pos=pos,
+                )
+                clone.set_tags(list(node.tags))
+                clone.set_accent_color(node.accent_color)
+            else:
+                clone = NodeItem(
+                    uuid.uuid4().hex[:10],
+                    kind=node.kind,
+                    title=f"{node.title_item.toPlainText()} (copy)",
+                    body=node.body_item.toPlainText(),
+                    image_path=node.image_path,
+                    tags=list(node.tags),
+                    accent_color=node.accent_color,
+                )
+                clone.setPos(pos[0], pos[1])
+                scene.addItem(clone)
+            clone.setSelected(True)
+
+        if owner is not None and hasattr(owner, "_sync_snapshot_baseline"):
+            owner._sync_snapshot_baseline()
+        _notify_scene_changed(selected_nodes[0])
+
+    # ==================================================
+    # CONTEXT MENU (EMPTY CANVAS)
+    # ==================================================
+
+    def contextMenuEvent(self, event):
+        hit_item = self.itemAt(event.pos())
+        if hit_item is not None:
+            super().contextMenuEvent(event)
+            return
+
+        scene_pos = self.mapToScene(event.pos())
+        owner = self._owner()
+
+        menu = QMenu(self)
+        add_note_act = menu.addAction("Add Note Here")
+        add_code_act = menu.addAction("Add Code Here")
+        add_img_act = menu.addAction("Import Image...")
+        menu.addSeparator()
+        select_all_act = menu.addAction("Select All Nodes (Ctrl+A)")
+        fit_act = menu.addAction("Fit View")
+        reset_zoom_act = menu.addAction("Reset Zoom (100%)")
+
+        chosen = menu.exec(event.globalPos())
+        if chosen is None:
+            return
+        if chosen == add_note_act:
+            self._spawn_node_at("note", scene_pos)
+        elif chosen == add_code_act:
+            self._spawn_node_at("code", scene_pos)
+        elif chosen == add_img_act:
+            if owner is not None and hasattr(owner, "add_image"):
+                owner.add_image()
+        elif chosen == select_all_act and self.scene() is not None:
+            for item in self.scene().items():
+                if isinstance(item, NodeItem) and item.isVisible():
+                    item.setSelected(True)
+        elif chosen == fit_act:
+            if owner is not None and hasattr(owner, "fit_canvas_view"):
+                owner.fit_canvas_view()
+            else:
+                self.center_on_items()
+        elif chosen == reset_zoom_act:
+            if owner is not None and hasattr(owner, "_reset_zoom"):
+                owner._reset_zoom()
+            else:
+                self.resetTransform()
+
+    # ==================================================
+    # MOUSE & KEYBOARD EVENTS
+    # ==================================================
+
     def focusOutEvent(self, event):
         self.reset_pan_state()
         super().focusOutEvent(event)
@@ -141,13 +298,19 @@ class CanvasView(QGraphicsView):
         factor = 1.12 if event.angleDelta().y() > 0 else 1 / 1.12
         new_zoom = current * factor
 
-        if 0.35 <= new_zoom <= 2.5:
+        if 0.25 <= new_zoom <= 3.0:
             self.scale(factor, factor)
+            owner = self._owner()
+            if owner is not None and hasattr(owner, "_sync_zoom_label"):
+                owner._sync_zoom_label()
 
         event.accept()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Space:
+        key = event.key()
+        mods = event.modifiers()
+
+        if key == Qt.Key_Space:
             if self.is_editing_text():
                 self.reset_pan_state()
                 super().keyPressEvent(event)
@@ -161,11 +324,65 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
-        if event.key() == Qt.Key_Delete:
-            if not self.is_editing_text():
-                owner = self._main_window or self.window()
+        if not self.is_editing_text() and self.scene() is not None:
+            # Delete / Backspace
+            if key in (Qt.Key_Delete, Qt.Key_Backspace):
+                owner = self._owner()
                 if owner is not None and hasattr(owner, "delete_selected"):
                     owner.delete_selected()
+                for item in list(self.scene().selectedItems()):
+                    if isinstance(item, ConnectionItem):
+                        item.cut_and_remove()
+                    elif isinstance(item, FrameItem):
+                        item.ungroup()
+                event.accept()
+                return
+
+            # Ctrl+G -> Group selected nodes into FrameItem
+            if (
+                key == Qt.Key_G
+                and (mods & Qt.ControlModifier)
+                and not (mods & Qt.ShiftModifier)
+            ):
+                nodes = [
+                    i for i in self.scene().selectedItems() if isinstance(i, NodeItem)
+                ]
+                if nodes:
+                    title, ok = QInputDialog.getText(
+                        self, "New Group", "Group name:", text="Group"
+                    )
+                    if ok:
+                        _create_group_from_nodes(
+                            self.scene(), nodes, title.strip() or "Group"
+                        )
+                event.accept()
+                return
+
+            # Ctrl+Shift+G -> Ungroup selected FrameItem(s)
+            if (
+                key == Qt.Key_G
+                and (mods & Qt.ControlModifier)
+                and (mods & Qt.ShiftModifier)
+            ):
+                frames = [
+                    i for i in self.scene().selectedItems() if isinstance(i, FrameItem)
+                ]
+                for frame in frames:
+                    frame.ungroup()
+                event.accept()
+                return
+
+            # Ctrl+D -> Duplicate selected node(s)
+            if key == Qt.Key_D and (mods & Qt.ControlModifier):
+                self._duplicate_selected_nodes()
+                event.accept()
+                return
+
+            # Ctrl+A -> Select all visible nodes
+            if key == Qt.Key_A and (mods & Qt.ControlModifier):
+                for item in self.scene().items():
+                    if isinstance(item, NodeItem) and item.isVisible():
+                        item.setSelected(True)
                 event.accept()
                 return
 
@@ -184,6 +401,18 @@ class CanvasView(QGraphicsView):
             return
 
         super().keyReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if (
+            event.button() == Qt.LeftButton
+            and not self.connect_mode
+            and self.itemAt(event.position().toPoint()) is None
+        ):
+            scene_pos = self.mapToScene(event.position().toPoint())
+            self._spawn_node_at("note", scene_pos)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event):
         if self.connect_mode and event.button() == Qt.LeftButton:
