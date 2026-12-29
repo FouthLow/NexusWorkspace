@@ -67,22 +67,3 @@ Primary use cases:
 
 ---
 
-## Project Structure
-
-```text
-NexusWorkspace/
-├── assets/
-│   └── icons/               # 25 monochrome SVG icons (currentColor)
-├── src/
-│   ├── canvas/
-│   │   ├── items.py         # NodeItem & ConnectionItem
-│   │   └── view.py          # CanvasView (pan, zoom, grid, file drop)
-│   ├── ui/
-│   │   ├── icons.py         # SVG loader, tinting & 2x DPR icon cache
-│   │   ├── main_window.py   # MainWindow, Explorer, Command Palette, Undo/Redo
-│   │   ├── settings_dialog.py
-│   │   └── theme.py         # Theme presets, font loader & QSS generator
-│   └── main.py
-├── requirements.txt
-├── run.bat
-└── README.md
